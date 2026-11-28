@@ -510,13 +510,25 @@ export async function hideTty(tty) {
  * (data-layer drive_screen) leaves when it opens Terminal. Left open when anything else runs on the tty,
  * so a wrong tty closes nothing. Answers what it did.
  */
+const SHELLS = ['login', '-zsh', 'zsh', '-bash', 'bash'];
+
+/** The pids of everything on `tty` but its login and shell. */
+export async function programsOn(tty) {
+  if (!/^\/dev\/ttys\d+$/.test(String(tty || ''))) throw new Error(`not a tty: ${tty}`);
+  let out = '';
+  try { out = (await execFileP('ps', ['-t', tty.replace('/dev/', ''), '-o', 'pid=,comm='], { timeout: 10000 })).stdout; }
+  catch (e) { out = String(e.stdout || ''); }
+  return out.split('\n').map((l) => l.trim().match(/^(\d+)\s+(.+)$/)).filter(Boolean)
+    .filter((m) => !SHELLS.includes(m[2].split('/').pop())).map((m) => Number(m[1]));
+}
+
 export async function closeShellWindow(tty) {
   if (!/^\/dev\/ttys\d+$/.test(String(tty || ''))) throw new Error(`not a tty: ${tty}`);
   let comms = '';
   try { comms = (await execFileP('ps', ['-t', tty.replace('/dev/', ''), '-o', 'comm='], { timeout: 10000 })).stdout; }
   catch (e) { comms = String(e.stdout || ''); }
   const other = [...new Set(comms.split('\n').map((c) => c.trim().split('/').pop()).filter(Boolean)
-    .filter((c) => !['login', '-zsh', 'zsh', '-bash', 'bash'].includes(c)))];
+    .filter((c) => !SHELLS.includes(c)))];
   if (other.length) return `left open: ${tty} is running ${other.join(', ')}`;
   const out = await osascript(
     `tell application "Terminal"

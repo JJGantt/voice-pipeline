@@ -411,7 +411,10 @@ buttons of tab group 1` of the window), or a merged window reads as a pile of se
 
 `close_window` closes a Terminal window by tty only while nothing but a login shell is on it: it is how
 data-layer's handoff agent (which has no Automation grant for Terminal) has the window a `drive_screen`
-session opened closed when the drive ends.
+session opened closed when the drive ends. A program still running there (a script the session started)
+is waited out with `caffeinate -w <pid>`, which returns on the process's exit, for at most two hours,
+and the window is closed then; each wait is a counted `close_window left open … closing it when that
+exits` occurrence.
 
 ## Typing into a running session: short text only, and "sent" means the transcript has it
 

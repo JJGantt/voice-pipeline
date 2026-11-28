@@ -46,7 +46,7 @@ const [MOVED_NOTE, MOVED_MID_TURN, MOVED_BETWEEN_TURNS] = fs.readFileSync(new UR
   .split(/^---$/m).map((s) => s.trim());
 import { ensureTrusted } from './trust.js';
 import { openFreshTab, openCodexTab, sendToTty, closeTabForTty, noteStarted, interruptTty, screenOfTty,
-         showTty, hideTty, closeShellWindow } from './applescript.js';
+         showTty, hideTty, closeShellWindow, programsOn } from './applescript.js';
 import { stopTurn } from './interrupt.js';
 import { tmuxNameForTty } from './tmux.js';
 import { isIncident } from './incident.js';
@@ -240,8 +240,9 @@ async function run(cmd) {
   if (cmd.kind === 'close_window') {
     const tty = String((cmd.payload || {}).tty || '').trim();
     const done = await closeShellWindow(tty);
-    // Something still running there is the session's to deal with, not a failed command.
-    if (done.startsWith('left open')) console.warn(`[commands] close_window ${done}`);
+    // A program still running there (a script the session started and handed him a step in) is left to
+    // finish: the window is closed once every such program has exited, so it is not left on his screen.
+    if (done.startsWith('left open')) closeWhenFree(tty, done);
     return done;
   }
 
@@ -735,4 +736,23 @@ export function startCommands() {
     clearInterval(sweeper);
     rt.stop();
   };
+}
+
+/** The longest a closed-out Terminal window waits for its program to exit before it is left for good. */
+const CLOSE_WAIT_MS = 2 * 60 * 60_000;
+
+/** Close `tty`'s window once every program but its shell has exited. `caffeinate -w <pid>` returns when
+ *  that process exits, so this waits on the exit itself rather than checking the tty on a timer. */
+async function closeWhenFree(tty, why) {
+  console.warn(`[commands] close_window ${why}; closing it when that exits`);
+  try {
+    const pids = await programsOn(tty);
+    const exited = Promise.all(pids.map((pid) => exec('caffeinate', ['-w', String(pid)], { timeout: CLOSE_WAIT_MS }).catch(() => {})));
+    await exited;
+    const again = await closeShellWindow(tty);
+    if (again.startsWith('left open')) console.warn(`[commands] close_window ${again} (after the first program exited); left open`);
+    else console.log(`[commands] close_window on ${tty} after its program exited: ${again}`);
+  } catch (e) {
+    console.error(`[commands] close_window on ${tty} could not wait for its program: ${e.message || e}`);
+  }
 }
