@@ -6,7 +6,7 @@ import httpx
 
 from . import runstate
 from .config import HUB_HEADERS, HUB_PUSH_URL, LED_BASE_URL, LED_TOKEN, ORCH_TOKEN, ORCH_URL
-from .logs import log_error, log_occurrence
+from .logs import log_occurrence
 
 
 def push_activity(text: str, state: str = "tool") -> None:
@@ -16,8 +16,9 @@ def push_activity(text: str, state: str = "tool") -> None:
     try:
         httpx.post(HUB_PUSH_URL, json={"text": text, "state": state, "focus": "hub"}, headers=HUB_HEADERS,
                    timeout=2.0).raise_for_status()
-    except Exception as e:  # noqa: BLE001
-        log_error(f"hub activity push failed: {e}")
+    except Exception as e:  # noqa: BLE001 — a transient bar frame the next push replaces; a hub that
+        # stays down is reported by its own missing heartbeat, and repeats cross this occurrence's watch
+        log_occurrence(f"hub activity push failed: {e}")
 
 
 def ping_esp_led(state: str) -> None:
