@@ -7,6 +7,7 @@
 #include <WiFiMulti.h>
 #include <WebSocketsClient.h>
 #include <driver/i2s.h>
+#include <esp_system.h>
 #include "config.h"
 #ifndef DEVICE_TOKEN
 #error "config.h has no DEVICE_TOKEN; copy it from config.h.example"
@@ -17,6 +18,7 @@ static const int SAMPLE_RATE = 16000;
 static const int FRAME_SAMPLES = 1280;          // 80 ms — matches the backend
 
 static const int LED_PIN = 2;                   // onboard blue LED (single color)
+static const int FW_VERSION = 2;                // sent in HELLO; bump on every flash that changes behaviour
 
 WebSocketsClient ws;
 WiFiMulti wifiMulti;
@@ -26,6 +28,51 @@ int32_t i2sBuf[FRAME_SAMPLES];                  // raw 32-bit slots from the INM
 int16_t pcmBuf[FRAME_SAMPLES];                  // converted 16-bit PCM
 
 TaskHandle_t blinkTask = NULL;
+
+// Device health, reported to the server as text on the socket (server/voice_server/esp.py raises each):
+//   HELLO boot=<1 first connect since reset> reset=<reason> uptime=<ms> rssi=<dBm> ssid=<name> fw=<n>
+//   MIC <what failed> err=<esp_err_t> ... count=<failures since the last report>
+bool firstConnect = true;
+esp_err_t i2sSetupErr = ESP_OK;
+uint32_t micErrors = 0, lastMicReport = 0;
+esp_err_t lastMicErr = ESP_OK;
+size_t lastMicBytes = 0;
+
+const char *resetName(esp_reset_reason_t r) {
+  switch (r) {
+    case ESP_RST_POWERON:   return "poweron";
+    case ESP_RST_EXT:       return "ext";
+    case ESP_RST_SW:        return "sw";
+    case ESP_RST_PANIC:     return "panic";
+    case ESP_RST_INT_WDT:   return "int_wdt";
+    case ESP_RST_TASK_WDT:  return "task_wdt";
+    case ESP_RST_WDT:       return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT:  return "brownout";
+    case ESP_RST_SDIO:      return "sdio";
+    default:                return "unknown";
+  }
+}
+
+void sendHello() {
+  String m = String("HELLO boot=") + (firstConnect ? "1" : "0") + " reset=" + resetName(esp_reset_reason()) +
+             " uptime=" + String(millis()) + " rssi=" + String(WiFi.RSSI()) + " ssid=" + WiFi.SSID() +
+             " fw=" + String(FW_VERSION);
+  firstConnect = false;
+  ws.sendTXT(m);
+  if (i2sSetupErr != ESP_OK) ws.sendTXT("MIC i2s setup err=" + String((int)i2sSetupErr));
+}
+
+// i2s_read failures since the last report: the first is sent at once, then at most one line a minute.
+void reportMic() {
+  if (!micErrors || !wsConnected) return;
+  uint32_t now = millis();
+  if (lastMicReport && now - lastMicReport < 60000) return;
+  lastMicReport = now;
+  ws.sendTXT("MIC i2s_read err=" + String((int)lastMicErr) + " bytes=" + String((unsigned)lastMicBytes) +
+             " count=" + String(micErrors));
+  micErrors = 0;
+}
 
 void blinkLoop(void *_) {
   while (true) {
@@ -48,7 +95,7 @@ void handleCommand(const String &cmd) {
 
 void onWsEvent(WStype_t type, uint8_t *payload, size_t len) {
   switch (type) {
-    case WStype_CONNECTED:    wsConnected = true;  Serial.println("WS connected"); break;
+    case WStype_CONNECTED:    wsConnected = true;  Serial.println("WS connected"); sendHello(); break;
     case WStype_DISCONNECTED: wsConnected = false; stopBlink(); digitalWrite(LED_PIN, LOW); Serial.println("WS disconnected"); break;
     case WStype_TEXT:         if (payload && len) handleCommand(String((char *)payload).substring(0, len)); break;
     default: break;
@@ -73,8 +120,9 @@ void setupI2S() {
       .ws_io_num = I2S_WS_PIN,
       .data_out_num = I2S_PIN_NO_CHANGE,
       .data_in_num = I2S_SD_PIN};
-  i2s_driver_install(I2S_PORT, &cfg, 0, NULL);
-  i2s_set_pin(I2S_PORT, &pins);
+  i2sSetupErr = i2s_driver_install(I2S_PORT, &cfg, 0, NULL);
+  if (i2sSetupErr == ESP_OK) i2sSetupErr = i2s_set_pin(I2S_PORT, &pins);
+  if (i2sSetupErr != ESP_OK) Serial.printf("I2S setup failed: %d\n", (int)i2sSetupErr);
   i2s_zero_dma_buffer(I2S_PORT);
 }
 
@@ -133,7 +181,14 @@ void loop() {
   }
 
   size_t bytesRead = 0;
-  i2s_read(I2S_PORT, i2sBuf, sizeof(i2sBuf), &bytesRead, portMAX_DELAY);
+  esp_err_t err = i2s_read(I2S_PORT, i2sBuf, sizeof(i2sBuf), &bytesRead, portMAX_DELAY);
+  if (err != ESP_OK || bytesRead == 0) {
+    micErrors++; lastMicErr = err; lastMicBytes = bytesRead;
+    reportMic();
+    delay(80);                   // a failing read returns at once; keep the loop at the frame rate
+    return;
+  }
+  reportMic();                   // failures counted while the socket was down go out once it is up
   int samples = bytesRead / sizeof(int32_t);
 
   // INMP441 outputs 24-bit data left-justified in the 32-bit slot (RIGHT channel
