@@ -400,6 +400,7 @@ def _run_turn(prompt: str, ctx: str, *, manual: bool, read_dir, on_event, hold, 
     # Every turn, photos and the watch's fallback included, → the warm SDK client. A failure that called no
     # tool is handed to another worker by the caller rather than ended here.
     hub_prompt = ctx + prompt   # ctx is "" when there's no live conversation
+    tried_codex = False
     unready = claude_unready()
     if unready:
         result = {"session_id": None, "text": "", "result": "", "ok": False, "raw_error": unready}
@@ -415,14 +416,29 @@ def _run_turn(prompt: str, ctx: str, *, manual: bool, read_dir, on_event, hold, 
         elif result.get("ok"):
             SDK_CREDITS.close()   # the subscription answers again; the credits client has no more work
             SDK_FAST.close()      # a standard turn: the fast client is not held warm between uses
-        elif manual and limit_refused(result) and CREDITS_API_KEY:
-            # Every worker shares the one account, so handing this on would only fail again elsewhere.
-            log_occurrence(f"subscription limit hit ({result.get('raw_error')}) — running on API credits")
-            push_activity("On API credits")
-            result = run_hub(SDK_CREDITS)
-            result["_limit"] = True
-            result["_engine"] = "credits"
-        if not result.get("ok") and not result.get("used_tools") and manual and codex_ready() and hold(CODEX_TIMEOUT_S):
+        elif manual and limit_refused(result):
+            # Every worker shares the one account, so handing this on would only fail again elsewhere. Codex
+            # first (its ChatGPT plan's own allowance), then the API key once Codex cannot answer.
+            limit = result.get("raw_error")
+            if codex_ready() and hold(CODEX_TIMEOUT_S):
+                tried_codex = True
+                log_occurrence(f"subscription limit hit ({limit}) — running on Codex")
+                push_activity("On Codex")
+                result = {**run_codex(hub_prompt + NUTRITION_DIRECTIVE + TOOLS_DIRECTIVE, manual=manual),
+                          "_limit": True, "_engine": "codex"}
+                if result.get("ok"):
+                    pass
+                elif result.get("codex_limit"):
+                    log_occurrence(f"Codex is at its usage limit too ({result.get('raw_error')})")
+                else:
+                    log_error(f"Codex could not answer at the subscription limit: {result.get('raw_error')}")
+            if not result.get("ok") and not result.get("used_tools") and CREDITS_API_KEY:
+                log_occurrence(f"subscription limit hit ({limit}) — running on API credits")
+                push_activity("On API credits")
+                result = run_hub(SDK_CREDITS)
+                result["_limit"] = True
+                result["_engine"] = "credits"
+        if not tried_codex and not result.get("ok") and not result.get("used_tools") and manual and codex_ready() and hold(CODEX_TIMEOUT_S):
             log_error(f"Claude could not answer ({result.get('raw_error')}) — running the turn on Codex")
             push_activity("On Codex")
             result = {**run_codex(hub_prompt + NUTRITION_DIRECTIVE + TOOLS_DIRECTIVE, manual=manual), "_limit": result.get("_limit"),

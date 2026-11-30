@@ -511,9 +511,36 @@ def codex_ready() -> bool:
     return bool(CODEX_BIN) and (home / "auth.json").exists()
 
 
+def _codex_events(stdout: str):
+    for line in (stdout or "").splitlines():
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
+def codex_used_tools(stdout: str) -> bool:
+    """Whether a `codex exec --json` run started anything but a message: a tool call, a command, an edit."""
+    return any(e.get("type") == "item.started" and (e.get("item") or {}).get("type") not in ("agent_message", "reasoning")
+               for e in _codex_events(stdout))
+
+
+def codex_errors(stdout: str) -> list:
+    """The error messages a `codex exec --json` run reported (its usage limit among them)."""
+    out = []
+    for e in _codex_events(stdout):
+        if e.get("type") == "error":
+            out.append(str(e.get("message") or ""))
+        elif e.get("type") == "turn.failed":
+            out.append(str((e.get("error") or {}).get("message") or ""))
+        elif (e.get("item") or {}).get("type") == "error":
+            out.append(str(e["item"].get("message") or ""))
+    return [m for m in out if m]
+
+
 def run_codex(prompt: str, *, manual: bool) -> dict:
-    """One hub turn on Codex. Same result shape as an SDK turn; `used_tools` is True whenever it ran,
-    since nothing here reports what it called. Codex has no fence (every MCP tool is pre-approved, sends
+    """One hub turn on Codex. Same result shape as an SDK turn; `used_tools` says whether it started any
+    tool (from its --json events), and `codex_limit` that Codex refused for its own usage limit. Codex has no fence (every MCP tool is pre-approved, sends
     and start_session included), so it refuses a command that was not started by a press."""
     if manual is not True:
         log_error("run_codex refused a command that was not started by a press")
@@ -536,14 +563,18 @@ def run_codex(prompt: str, *, manual: bool) -> dict:
     full = HUB_SYSTEM + "\n\n" + SHARED_STATE_NOTE + "\n\n" + prompt
     try:
         proc = subprocess.run([CODEX_BIN, "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config",
-                               "-s", "read-only", *over, "-o", out, "-"],
+                               "-s", "read-only", "--json", *over, "-o", out, "-"],
                               input=full,   # stdin: a day of replayed context outgrows Linux's 128KB per-argument cap
                               cwd=os.path.expanduser("~"), capture_output=True, text=True, timeout=CODEX_TIMEOUT_S)
         text = pathlib.Path(out).read_text().strip()
         ok = proc.returncode == 0 and bool(text)
-        return {"session_id": None, "text": text, "result": text, "ok": ok, "used_tools": True,
-                "raw_error": None if ok else f"codex exit {proc.returncode}: {(proc.stderr or proc.stdout)[-300:]}"}
+        errors = codex_errors(proc.stdout)
+        return {"session_id": None, "text": text, "result": text, "ok": ok, "used_tools": codex_used_tools(proc.stdout),
+                "codex_limit": bool(re.search(r"usage limit|hit your .{0,30}limit", " ".join(errors), re.I)),
+                "raw_error": None if ok else f"codex exit {proc.returncode}: "
+                + ("; ".join(errors) or (proc.stderr or proc.stdout))[-300:]}
     except Exception as e:  # noqa: BLE001
+        # A timeout may land mid-tool, so whether it acted is unknown: treated as acted, never re-run.
         return {"session_id": None, "text": "", "result": "", "ok": False, "used_tools": True,
                 "raw_error": f"codex run failed: {e}"}
     finally:

@@ -144,7 +144,7 @@ A failed run is retried on the subscription and then surfaced as an error. An AP
 failures is attractive and wrong: at conversation volume it drains the Console balance, and it turns a
 passing "overloaded" into a Console-billed Opus run. The Console key (`CREDITS_API_KEY`, which the Max
 plan's monthly API credits pay for) is used in exactly two cases: a pressed turn the subscription
-refused for its usage limit (`SDK_CREDITS`, see CLAUDE.md), and the fast route.
+refused for its usage limit and Codex could not take (`SDK_CREDITS`, see CLAUDE.md), and the fast route.
 
 ## The fast route
 

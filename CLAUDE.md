@@ -56,9 +56,12 @@ onto the key: that turns a passing "529 Overloaded" on an Opus turn into a Conso
 The one exception is a hub turn started by a press or typed (`is_manual`, docs/ROUTING.md § Sessions
 need a press) that the subscription refuses for its
 usage limit (`limit_refused`: the turn's `rate_limit_event` said `rejected`, or the CLI's "You've hit
-your 5-hour limit"). It re-runs on `SDK_CREDITS`, a second warm client billed to `ANTHROPIC_API_KEY`,
-which the Max plan's monthly Console credits pay for. It is not handed to another worker, since every
-worker shares the account. Nothing a microphone heard by itself is re-run there, wake-word captures and
+your 5-hour limit"). It re-runs on Codex first (`run_codex`, below), on the ChatGPT plan's own
+allowance, and on `SDK_CREDITS`, a second warm client billed to `ANTHROPIC_API_KEY` (which the Max plan's
+monthly Console credits pay for), only when Codex could not answer without having started a tool: not
+logged in, failed before acting, or at its own usage limit (`codex_limit`). A Codex run that started a
+tool and then failed is surfaced, never re-run, since it may already have acted. It is not handed to
+another worker, since every worker shares the account. Nothing a microphone heard by itself is re-run there, wake-word captures and
 the watch's and phone's listeners included: judging room noise on the key drains the Console
 balance. `SDK_CREDITS` connects on first use and closes on the next turn
 the subscription answers.
@@ -68,9 +71,9 @@ from the environment at import into `CREDITS_API_KEY`, and only `SDK_CREDITS` pa
 (with `CLAUDE_CODE_OAUTH_TOKEN` blanked). Nothing else it spawns can inherit it. `pi-desk/launch.sh`
 strips it separately (it sources the worker's `.env` itself). Fly holds it as a secret.
 
-When Claude cannot answer at all (the subscription failed for any other reason, or the credits run
-failed too), a manual hub turn that called no tool is re-run on Codex (`run_codex`: `codex exec`
-on the owner's ChatGPT plan, the same MCP servers, read-only sandbox, prompt on stdin),
+When Claude cannot answer for any other reason, a manual hub turn that called no tool is likewise re-run
+on Codex (`run_codex`: `codex exec --json` on the owner's ChatGPT plan, the same MCP servers, read-only
+sandbox, prompt on stdin; its events say whether it started a tool and whether it hit its own limit),
 on any worker where `codex_ready()` (the binary plus a login in `CODEX_HOME`). Each machine needs its own
 `codex login --device-auth`: one ChatGPT login copied to two machines breaks when either rotates its
 refresh token.

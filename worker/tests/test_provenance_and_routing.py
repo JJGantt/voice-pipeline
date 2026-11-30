@@ -183,3 +183,51 @@ def test_machine_clients_send_tokens_in_headers_never_the_url(load):
     led = next(e for e in h.pg.external if e["url"].startswith("http://led.test"))
     assert hub["headers"].get("x-hub-token") == "hub-token" and "token" not in hub["url"]
     assert led["headers"].get("x-token") == "led-token" and "token" not in led["url"]
+
+
+def _limit_hit(h):
+    sdk = h.runner(ok=False)
+    sdk.limit_hit = True
+    h.install_runners(sdk)
+
+
+def _codex(h, **result):
+    calls = []
+    h.setall("codex_ready", lambda: True)
+    h.setall("run_codex", lambda prompt, manual: calls.append(manual) or {
+        "session_id": None, "text": result.get("text", ""), "result": "", "raw_error": result.get("raw_error"),
+        **{k: v for k, v in result.items() if k in ("ok", "used_tools", "codex_limit")}})
+    return calls
+
+
+@pytest.mark.parametrize("codex,credits_runs", [
+    ({"ok": True, "used_tools": True, "text": "Done."}, False),             # Codex answers: no credits spent
+    ({"ok": False, "used_tools": False, "codex_limit": True}, True),       # Codex out of usage: credits take it
+    ({"ok": False, "used_tools": False, "raw_error": "codex exit 1"}, True),  # failed before acting: credits
+    ({"ok": False, "used_tools": True, "raw_error": "codex exit 1"}, False),  # acted, then failed: never re-run
+])
+def test_at_the_usage_limit_codex_runs_before_the_api_key(load, codex, credits_runs):
+    h = load(WORKER_ID="fly", ANTHROPIC_API_KEY="console-key")
+    _limit_hit(h)
+    calls = _codex(h, **codex)
+    h.w.process_request(h.db, claimed(h, "watch-cmd", False, transcript="log a banana"))
+    assert calls == [True]   # once, and only for a pressed command
+    assert (len(h.credits.calls) == 1) is credits_runs
+
+
+def test_without_codex_the_usage_limit_goes_straight_to_the_api_key(load):
+    h = load(WORKER_ID="fly", ANTHROPIC_API_KEY="console-key")
+    _limit_hit(h)
+    h.setall("codex_ready", lambda: False)
+    h.w.process_request(h.db, claimed(h, "watch-cmd", False, transcript="log a banana"))
+    assert len(h.credits.calls) == 1
+
+
+def test_codex_events_say_whether_it_acted_and_whether_it_hit_its_limit(load):
+    w = load().w
+    msg = '{"type":"item.completed","item":{"type":"agent_message","text":"hi"}}'
+    tool = '{"type":"item.started","item":{"type":"mcp_tool_call"}}'
+    limit = '{"type":"turn.failed","error":{"message":"You\'ve hit your usage limit. Try again later."}}'
+    assert w.codex_used_tools("\n".join([msg, "not json"])) is False
+    assert w.codex_used_tools("\n".join([msg, tool])) is True
+    assert w.codex_errors(limit) == ["You've hit your usage limit. Try again later."]
