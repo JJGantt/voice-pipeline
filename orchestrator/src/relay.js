@@ -46,6 +46,9 @@ export async function relayFirstReply(sessionId, tail) {
     // docs/WATCH.md). Most dispatched jobs need no answer read and stay out.
     body: JSON.stringify([{ focus: 'hub', mode: 'hub', role: 'assistant', done: true, text,
                             session_id: sessionId, session_label: label,
+                            // The command that dispatched it: a device that sent that command spoken reads
+                            // this reply aloud as well (status-hub docs/HUB-INTERNALS.md § Spoken commands).
+                            ...(c.payload.request ? { reply_to: c.payload.request } : {}),
                             ...(c.payload.needs_read ? { needs_read: true, label: c.payload.label || label } : {}) }]),
   });
   settled.add(sessionId);
