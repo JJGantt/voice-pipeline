@@ -70,6 +70,7 @@ async def connection(ws):
     log.info("ESP32 connected: %s (device token presented)", peer)
     esp.link.ws = ws
     esp.back()
+    esp.connected()
     led.state.working = False
     led.state.capturing = False
     led.state.last_sent = None      # the firmware boots with the LED off
@@ -112,10 +113,9 @@ async def connection(ws):
 
     async for msg in esp.device_frames(ws, peer):
         if not isinstance(msg, (bytes, bytearray)):
-            # Non-audio control text from the device (e.g. "RSSI -67" signal telemetry). Log it so
-            # WiFi signal strength is visible in `fly logs`, then keep going — it isn't audio.
-            if isinstance(msg, str) and msg.startswith("RSSI"):
-                log.info("device %s %s dBm", peer, msg)
+            # Control text from the device (HELLO, RSSI, MIC): esp reports what is a fault.
+            if isinstance(msg, str):
+                esp.device_text(msg, peer)
             continue
         pending.extend(msg)
         esp.link.last_frame = time.monotonic()   # ESP-mic liveness (feeds the alive beacon)
@@ -124,6 +124,7 @@ async def connection(ws):
             raw = bytes(pending[: FRAME_SAMPLES * 2])
             del pending[: FRAME_SAMPLES * 2]
             frame = np.frombuffer(raw, dtype=np.int16)
+            esp.mic_frame(frame)            # raw, before gain: a flat run is a dead mic
             if gain != 1.0:
                 # The boost feeds DETECTION ONLY (energy floors + wake word) — the buffered audio (raw)
                 # stays un-gained. Gaining the stored audio (the old behavior) clipped loud/close speech

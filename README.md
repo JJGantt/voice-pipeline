@@ -43,7 +43,7 @@ package. Mutable state lives in one object per module that owns it (`esp.link`, 
 | `modes` | mute, inject, ESP off, wake-free, the governor brake |
 | `settings_sync` | the realtime subscription and its backstop poll |
 | `presence` | this ESP's `voice_presence` row: liveness beacon and "heard the speaker" |
-| `esp` | the live device socket, its drop and offline reporting |
+| `esp` | the live device socket, its drop and offline reporting, and the device's own health (crash resets, mic read failures, flat audio) |
 | `routes` | the HTTP control routes and `/verify` |
 | `audio`, `tasks` | PCM helpers; held fire-and-forget tasks |
 
@@ -94,7 +94,17 @@ the server to accept the ESP. Firmware flashed before the token existed cannot c
 - Copy `src/config.h.example` → `src/config.h`, fill WiFi + server + I2S mic pins and `DEVICE_TOKEN`
   (must equal `VOICE_DEVICE_TOKEN` on `jared-voice`; see Auth above).
 - Build/flash: `~/.platformio/penv/bin/pio run -t upload` from `firmware/`.
-- It's a dumb pump: reads the I2S mic and streams PCM continuously. No on-device logic.
+- It's a dumb pump: reads the I2S mic and streams PCM continuously. No on-device logic beyond
+  reporting its own health as text on the socket, which `server/voice_server/esp.py` raises:
+  - `HELLO boot=… reset=… uptime=… rssi=… ssid=… fw=…` on every connect. `boot=1` marks the first
+    connect after a reset; a reset reason other than `poweron`, `ext`, `sw` or `deepsleep` (a panic,
+    a watchdog, a brownout) is then an error.
+  - `MIC i2s_read err=… bytes=… count=…` when a read fails (the first at once, then at most one a
+    minute), and `MIC i2s setup err=…` on connect when the driver did not install.
+  - A mic that is dead, unwired or zeroed still streams, so the server also checks the audio: 10 s of
+    frames with every sample equal is an error. That check works with any firmware.
+- No OTA: flashing is over USB to the machine running `pio`. Bump `FW_VERSION` in `main.cpp` with
+  every flash that changes behaviour, so `HELLO` shows what is running.
 
 ## Where the rest of it is documented
 
