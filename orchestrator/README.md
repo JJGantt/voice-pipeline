@@ -42,7 +42,6 @@ then `bootstrap`. A `kickstart -k` or a crash-restart runs with the old values.
 | `SUPABASE_URL`    | `https://felyggqjjhltwokdfhop.supabase.co`         |
 | `SUPABASE_KEY`    | _(empty — must set; service_role key)_             |
 | `PORT`            | `7682`                                             |
-| `MAC_HOST`        | `Jareds-MacBook-Air.local`                         |
 | `TERM_BASE`       | _(empty: must set)_ `wss://<the Mac's tailnet FQDN>`, the base of the advertised `terminal_url` |
 | `ORCH_TOKEN`      | _(empty: must set; the orchestrator refuses to start without it)_ |
 | `CLAUDE_BIN`      | `/Users/jaredgantt/.local/bin/claude`              |

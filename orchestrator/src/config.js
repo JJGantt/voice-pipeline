@@ -13,7 +13,6 @@ export const config = {
   SUPABASE_KEY: process.env.SUPABASE_KEY || '',
 
   PORT: parseInt(process.env.PORT || '7682', 10),
-  MAC_HOST: process.env.MAC_HOST || 'Jareds-MacBook-Air.local',
   // Public base the TV/Pi uses to reach the terminal ws. MUST be wss:// — the /tv page is
   // HTTPS, so an insecure ws:// is blocked as mixed content. Tailscale Serve fronts the local
   // orchestrator (127.0.0.1:PORT) with a valid TLS cert on the tailnet FQDN at :443, so this is
