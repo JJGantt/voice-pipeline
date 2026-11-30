@@ -7,4 +7,6 @@ claude-agent-sdk
 # no lights tool and no error anywhere but the server's stderr.
 mcp<2
 python-dotenv
+# govee_mcp's IoT channel (the lamps' fast path); without it every light command takes the 5s cloud.
+paho-mqtt>=2,<3
 ops-report @ https://github.com/JJGantt/ops-report/archive/refs/tags/v1.2.0.tar.gz

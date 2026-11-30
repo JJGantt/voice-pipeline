@@ -109,7 +109,9 @@ def mcp_servers(codex_sessions: bool = False) -> dict:
         "mcpServers": {
             "data": {"command": "node", "args": [DATA_MCP_JS], "env": data_env},
             "voice": {"command": "node", "args": [VOICE_MCP_JS], "env": env},
-            "govee-lights": {"command": GOVEE_PY, "args": [GOVEE_MCP_PY], "env": env},
+            "govee-lights": {"command": GOVEE_PY, "args": [GOVEE_MCP_PY],
+                             "env": {**env, **({"GOVEE_IOT_JSON": os.environ["GOVEE_IOT_JSON"]}
+                                               if os.environ.get("GOVEE_IOT_JSON") else {})}},
         }
     }
     # Only where the feeder server is installed: it is LAN-only, and a registered server whose files are
