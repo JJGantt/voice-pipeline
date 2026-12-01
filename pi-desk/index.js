@@ -706,7 +706,8 @@ async function reconcileSessions() {
       }
     }
     startupSweep = false;
-  } catch (e) { console.error('[pi-desk] sweep:', e.message); }
+    sweepStreak.ok();
+  } catch (e) { sweepStreak.fail(e); }
 
   // Watch what is running. The tick's job here is only to NOTICE a session — everything the session
   // then does reaches the wall the instant it happens, without waiting for the next one.
@@ -1704,6 +1705,9 @@ pollTimer = setTimeout(pollLoop, POLL_DEGRADED_MS);
 // One pass at a time, as on the Mac (deskSessions.js `tickOnce`): a pass that parks sessions can outlast
 // the interval, and a second pass on rows read before the first wrote anything acts on stale state.
 const reconcileStreak = streak('[pi-desk] reconcile', { failures: 2 });
+// The residency sweep inside each pass catches its own failure (so the watching below still runs) and is
+// re-run by the next pass, so it streaks the same way rather than raising a single blip.
+const sweepStreak = streak('[pi-desk] sweep', { failures: 2 });
 let reconciling = false;
 let reconcileAgain = false;
 async function reconcile() {
