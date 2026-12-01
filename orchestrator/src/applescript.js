@@ -7,8 +7,8 @@
 //      has one, otherwise launch Terminal and run there.
 //   3. openFreshTab(cwd, name): the same tab-opening, but starting a NEW
 //      remote-controlled session — what the hub's repo picker fires.
-//      Every session the orchestrator launches runs headless in tmux
-//      (tmux.js) and is shown in a window attached to it only on request.
+//      A session launched in the background runs headless in tmux (tmux.js);
+//      one launched to be shown runs straight in a Terminal window, no tmux.
 //      The tty-addressed calls here route a tmux pane's tty there.
 //
 // Read-only helpers (enumerateTtys, ttyForSession) are SAFE to call anytime.
@@ -21,7 +21,7 @@ import { config } from './config.js';
 import { findSessionFile } from './sessions.js';
 import { typeable } from './handoff.js';
 import { claudeBinFor, claudeBinForSession } from './incident.js';
-import { tmuxNameForTty, runInTmux, sendToTmux, closeTmux, killTmux, keysTmux, screenTmux, attachCommand, clientsOf, detachAll } from './tmux.js';
+import { tmuxNameForTty, runInTmux, sendToTmux, closeTmux, killTmux, keysTmux, screenTmux } from './tmux.js';
 
 const execFileP = promisify(execFile);
 
@@ -447,7 +447,7 @@ export async function reopenDeskTab(cwd, id) {
 const DISPATCHED = fs.readFileSync(new URL('../dispatched-session.txt', import.meta.url), 'utf8').trim();
 
 // `label` is the session's dispatch label: an incident session starts through incident.js's launcher.
-// `show` opens a Terminal window attached to the session as well (showTty); without it nothing appears.
+// `show` runs it in a Terminal window on the screen; without it, headless in tmux and nothing appears.
 export async function openFreshTab(cwd, name, prompt, sessionId = null, resumeId = null, note = null, label = null, show = false) {
   const bin = claudeBinFor(label);
   // The Remote Control name is an IDENTITY in the Claude app, so it has to be unique per SESSION,
@@ -473,36 +473,43 @@ export async function openFreshTab(cwd, name, prompt, sessionId = null, resumeId
   // the Pi mid-turn is told why and what was cut off (commands.js resume_mirrored).
   const sysText = [(pf && !resumeId) ? DISPATCHED : '', note || ''].filter(Boolean).join('\n\n');
   const sys = sysText ? ` --append-system-prompt ${shQuote(sysText)}` : '';
-  // The tmux session ends when claude does, so nothing is left behind however the session ends.
+  // The tmux session ends when claude does, and a Terminal window's shell exits after it, so nothing is
+  // left behind however the session ends.
   const cmd = `cd ${shQuote(cwd)}; ${env}${shQuote(bin)}${model}${resume}${rc}${sys}${first}`;
-  const raw = await runInTmux(sessionId || `desk-${Date.now().toString(36)}`, cmd);
-  if (show) await showTty(String(raw).split('\t')[1]).catch((e) => console.error(`[applescript] showing ${sessionId}:`, e.message));
+  const raw = await launch(sessionId, cmd, show);
   // The Remote Control name is unique to this launch; without one, the resumed id; failing both, claude.
   return checkLaunch(raw, rcName || resumeId || bin, `session ${sessionId || rcName || cwd}`);
 }
 
 /**
- * Show a headless session: a Terminal window attached to its tmux session. Returns what happened.
- * A second window is not opened for a session one is already showing.
+ * Run a session's launch line: in a Terminal window of its own when `show`, else headless in tmux.
+ * A Terminal tab takes the line through its tty, which keeps only 1024 bytes of input, and a launch
+ * line with a system prompt passes that (moved-session.txt alone does), so the window's shell reads it
+ * from a file instead, as a prompt is read (promptFile).
  */
-export async function showTty(tty) {
-  const name = await tmuxNameForTty(tty);
-  if (!name) return 'it is already in a Terminal window of its own';
-  if (await clientsOf(name)) {
-    await osascript('tell application "Terminal" to activate').catch(() => {});
-    return 'already shown';
-  }
-  const [how] = String(await runInNewTerminal(attachCommand(name))).split('\t');
-  return `shown (${how})`;
+function launch(sessionId, cmd, show) {
+  if (!show) return runInTmux(sessionId || `desk-${Date.now().toString(36)}`, cmd);
+  const f = promptFile(cmd);
+  return runInNewTerminal(`eval "$(cat ${shQuote(f)}; rm -f ${shQuote(f)})"; exit 0`);
 }
 
-/** Hide a shown session: detach its window, which then closes itself. The session keeps running. */
-export async function hideTty(tty) {
-  const name = await tmuxNameForTty(tty);
-  if (!name) return null;   // not a tmux session: the caller decides
-  if (!(await clientsOf(name))) return 'already in the background';
-  await detachAll(name);
-  return 'moved to the background';
+/** Bring the Terminal tab on `tty` to the front. Throws when no tab has that tty. */
+export async function focusTty(tty) {
+  const out = await osascript(`tell application "Terminal"
+      repeat with w in windows
+        repeat with t in tabs of w
+          if tty of t is "${tty}" then
+            set selected of t to true
+            set index of w to 1
+            activate
+            return "ok"
+          end if
+        end repeat
+      end repeat
+      return ""
+    end tell`);
+  if (out !== 'ok') throw new Error(`no Terminal tab with tty ${tty}`);
+  return 'brought to the front';
 }
 
 /**
@@ -551,10 +558,9 @@ const CODEX_LAUNCHER = new URL('../../pi-desk/launch-codex.sh', import.meta.url)
 /** openFreshTab for a Codex session: `codex` in `cwd`, or `codex resume <id>`. */
 export async function openCodexTab(cwd, name, prompt, sessionId, resumeId = null, show = false) {
   const pf = prompt ? promptFile(prompt) : '';
-  const raw = await runInTmux(sessionId || `desk-${Date.now().toString(36)}`,
+  const raw = await launch(sessionId,
     `cd ${shQuote(cwd)}; DESK_MACHINE=mac ${shQuote(CODEX_LAUNCHER)} ${shQuote(cwd)} `
-    + `${shQuote(name || 'root')} ${shQuote(pf)} ${shQuote(resumeId || '')} ${shQuote(sessionId || '')}`);
-  if (show) await showTty(String(raw).split('\t')[1]).catch((e) => console.error(`[applescript] showing ${sessionId}:`, e.message));
+    + `${shQuote(name || 'root')} ${shQuote(pf)} ${shQuote(resumeId || '')} ${shQuote(sessionId || '')}`, show);
   return checkLaunch(raw, 'codex', `Codex session ${sessionId || cwd}`);
 }
 

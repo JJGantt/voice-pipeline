@@ -1,9 +1,7 @@
-// Every session the Mac launches runs headless, in a tmux session on a private server, the way the Pi
-// and Fly run theirs: nothing opens on the screen. Showing one (`show_session`, data-layer
-// `session_window`) opens a Terminal window ATTACHED to that tmux session, so the session itself never
-// restarts to come to the front or to go back: hiding it detaches the window, and the window closes
-// itself because its shell runs `exit 0` after the attach. A session Jared opens by hand in Terminal is
-// not one of these and is left as it is.
+// A session the Mac launches in the BACKGROUND runs headless, in a tmux session on a private server, the
+// way the Pi and Fly run theirs: nothing opens on the screen. A session on the screen is never in tmux:
+// it runs straight in a Terminal window (applescript.js openFreshTab with `show`), so moving one between
+// the two restarts it with its whole conversation (commands.js `show_session`).
 //
 // A tmux pane has a tty of its own, and the tty is the handle the rest of the orchestrator keeps
 // (`desk_sessions.tty`, discover.js, checkLaunch). So a headless session is the same row as a tab
@@ -88,17 +86,5 @@ export async function closeTmux(name, tty, pidOnTty) {
   }
   await killTmux(name);
 }
-
-/** The shell command a Terminal window runs to show session `name`: attach, and close once detached. */
-export const attachCommand = (name) => `tmux ${base.map((a) => `'${a}'`).join(' ')} attach -t '=${name}'; exit 0`;
-
-/** How many Terminal windows (tmux clients) are showing session `name`. */
-export async function clientsOf(name) {
-  const out = await tmux(['list-clients', '-t', `=${name}`, '-F', '#{client_tty}']).catch(() => '');
-  return out.split('\n').filter(Boolean).length;
-}
-
-/** Detach every window showing session `name`; the session keeps running. */
-export const detachAll = (name) => tmux(['detach-client', '-s', `=${name}`]);
 
 export const killTmux = (name) => tmux(['kill-session', '-t', `=${name}`]).catch(() => {});

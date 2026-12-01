@@ -377,22 +377,26 @@ its reply is written. data-layer stamps `close_after_turn` instead, and the host
 both machines) parks it once that turn's reply has been reported and the transcript mirrored.
 status-hub `docs/SESSIONS.md` has the details.
 
-**Every session the Mac launches or resumes runs headless in tmux**, on a private server (`tmux -L
-desk`, config `orchestrator/tmux.conf`), the way the Pi and Fly run theirs (`orchestrator/src/tmux.js`).
-Nothing opens on the screen. The pane's tty is the row's `tty`, and `sendToTty`, `closeTabForTty`,
+**Every session the Mac launches or resumes in the background runs headless in tmux**, on a private
+server (`tmux -L desk`, config `orchestrator/tmux.conf`), the way the Pi and Fly run theirs
+(`orchestrator/src/tmux.js`). Nothing opens on the screen. The pane's tty is the row's `tty`, and `sendToTty`, `closeTabForTty`,
 `closeHuskForTty`, `interruptTty` and `screenOfTty` route a tty on that server to tmux. A session Jared
-opens by hand in Terminal (`origin = adopted`) stays in its own Terminal window and keeps the Terminal
-paths.
+opens by hand in Terminal (`origin = adopted`), and one launched to be shown, runs in its own Terminal
+window and takes the Terminal paths.
 
-**Showing one is attaching to it, not restarting it.** `show_session` (data-layer `session_window`, and
-`show` on `open_session`, `resume_session`, `resume_mirrored` and a transfer to the Mac) opens a Terminal
-window running `tmux attach` for that session; hiding it detaches every client, and the window closes
-itself because its shell runs `exit 0` after the attach. The session never notices either. A session
-in a Terminal window of its own from before this (not adopted) goes to the background by being parked
-and resumed headless, so it is refused mid-turn. The desk tmux server outlives an orchestrator restart
-(measured: a server started by a launchd job survives that job being stopped). Watch one from a shell
-with `tmux -L desk attach -t <mac-…>`. `tmux.conf` turns the mouse on because, attached, the wheel
-otherwise reaches Claude Code as arrow keys, which it reads as prompt history.
+**A session on the screen is never in tmux: it runs straight in a Terminal window.** `show` on
+`open_session`, `resume_session`, `resume_mirrored` and a transfer to the Mac launches the session in a
+Terminal window (`launch` in `applescript.js`, the line ending `exit 0` so the window's shell exits with
+it) instead of in tmux. A process cannot move between a tmux pane and a Terminal tab, so `show_session`
+(data-layer `session_window`) moves a running session between the two by parking it and resuming it on
+the other side with its whole conversation (`moveScreen` in `commands.js`); a session already in a
+Terminal window is just brought to the front (`focusTty`). A restart would cut a turn short, so a move
+asked for mid-turn is made when that turn ends (`onTurnEnd` in `deskSessions.js`, held in memory: an
+orchestrator restart in between drops it). A hand-opened (adopted) session is never sent to the
+background. The desk tmux server outlives an orchestrator restart (measured: a server started by a
+launchd job survives that job being stopped). Watch a headless one from a shell with `tmux -L desk
+attach -t <mac-…>`; `tmux.conf` turns the mouse on because, attached, the wheel otherwise reaches
+Claude Code as arrow keys, which it reads as prompt history.
 
 Every tmux call runs with `-u` and a UTF-8 `LANG`: launchd gives the orchestrator no locale, and
 without one tmux prints a tab in a `-F` format as `_` (the pane lookup then misses and a follow-up

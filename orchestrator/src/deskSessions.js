@@ -55,6 +55,17 @@ export function beginLaunch() { launching++; launchGen++; }
 export function endLaunch() { launching = Math.max(0, launching - 1); launchGen++; }
 /** Taken before a tick reads its rows; `mayAdopt` says whether they still cover every launch. */
 export function launchSnapshot() { return launchGen; }
+
+// Work waiting on a session's turn to end (commands.js: a session asked to move onto or off the screen
+// mid-turn, which needs a restart the turn would not survive). Run once, after the turn-end patch.
+const afterTurn = new Map();   // session id -> fn
+export function onTurnEnd(id, fn) { afterTurn.set(id, fn); }
+function runAfterTurn(id) {
+  const fn = afterTurn.get(id);
+  if (!fn) return;
+  afterTurn.delete(id);
+  Promise.resolve().then(fn).catch((e) => console.error(`[desk-sessions] after the turn of ${id}:`, e.message));
+}
 export function mayAdopt(snapshot) { return launching === 0 && launchGen === snapshot; }
 
 // Mirror upload failures per row: when the streak started and whether it has been raised yet.
@@ -521,7 +532,7 @@ async function tick() {
       }).catch((e) => console.error('[desk-sessions] turn-end patch:', e.message))
         // A turn that ended handing work to the background is told apart from one that finished by the
         // process's own record, which Claude Code rewrites a moment after the reply lands.
-        .finally(() => setTimeout(tickSoon, BACKGROUND_SETTLE_MS));
+        .finally(() => { setTimeout(tickSoon, BACKGROUND_SETTLE_MS); runAfterTurn(id); });
     },
     (id, at) => {
       patchDeskSession(id, { working: true, active_at: at })

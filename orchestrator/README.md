@@ -132,7 +132,7 @@ commit it.
 - `src/focus.js` — focus watcher / reconciler.
 - `src/pty.js` — single active-pty manager + client fan-out.
 - `src/applescript.js` — lsof→tty, Terminal tab enumerate/close/reopen.
-- `src/tmux.js` — every launched or resumed session runs in a tmux session (`tmux -L desk`, config `tmux.conf`); showing one attaches a Terminal window to it (`show_session`).
+- `src/tmux.js` — a session launched or resumed in the background runs in a tmux session (`tmux -L desk`, config `tmux.conf`); one shown runs straight in a Terminal window, and `show_session` moves a session between the two by resuming it on the other side.
 - `src/sessions.js` — session-file parsing + registry scan (pure helpers + FS).
 - `src/registry.js` — registry publish loop.
 - `src/repos.js` — the `~/repos` scan that publishes the `repos` table.

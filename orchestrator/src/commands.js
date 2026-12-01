@@ -36,7 +36,7 @@ import { awaitCodexOn, codexSessionOf, codexReady } from './codex.js';
 
 /** The conversation a row's process is in, read the way its agent records it. */
 const sessionFor = (row) => (!row?.pid ? null : row.agent === 'codex' ? codexSessionOf(row.pid) : sessionOf(row.pid));
-import { beginLaunch, endLaunch, tickSoon } from './deskSessions.js';
+import { beginLaunch, endLaunch, tickSoon, onTurnEnd } from './deskSessions.js';
 import { watchTable } from './realtime.js';
 import { isKnownRepo } from './repos.js';
 
@@ -46,7 +46,7 @@ const [MOVED_NOTE, MOVED_MID_TURN, MOVED_BETWEEN_TURNS] = fs.readFileSync(new UR
   .split(/^---$/m).map((s) => s.trim());
 import { ensureTrusted } from './trust.js';
 import { openFreshTab, openCodexTab, sendToTty, closeTabForTty, noteStarted, interruptTty, screenOfTty,
-         showTty, hideTty, closeShellWindow, programsOn } from './applescript.js';
+         focusTty, closeShellWindow, programsOn } from './applescript.js';
 import { stopTurn } from './interrupt.js';
 import { tmuxNameForTty } from './tmux.js';
 import { isIncident } from './incident.js';
@@ -137,6 +137,39 @@ async function deliver(row, text, { expect = null, cmd = null } = {}) {
   return `sent ${text.length} chars to ${row.tty}`;
 }
 
+/**
+ * Move a running session onto the screen (`show`) or off it. A shown session runs straight in a
+ * Terminal window and a hidden one headless in tmux, and a process cannot move between the two, so it
+ * is closed and resumed on the other side with its whole conversation, `prompt` riding along. A restart
+ * would cut a turn in flight short, so mid-turn the move is made when the turn ends.
+ */
+async function moveScreen(row, show, cmd, prompt = null) {
+  const where = show ? 'onto the screen' : 'to the background';
+  if (!row.claude_session_id) throw new Error(`${row.id} has no conversation to restart ${where}`);
+  if (row.working) {
+    onTurnEnd(row.id, () => run({ id: crypto.randomUUID(), kind: 'show_session', payload: { session: row.id, show } })
+      .then((r) => console.log(`[commands] moved ${where} after its turn: ${r}`)));
+    return `in the middle of a turn; it moves ${where} when the turn ends`;
+  }
+  await closeTabForTty(row.tty);
+  await patchDeskSession(row.id, { status: 'evicted', ended: new Date().toISOString(), working: false });
+  const p = cmd.payload || {};
+  return run({ ...cmd, kind: 'resume_session',
+               payload: { session: row.id, show, ...(prompt ? { prompt, msg: p.msg || cmd.id } : {}) } });
+}
+
+/** Put a running session on the screen, delivering `prompt` to it. */
+async function toScreen(row, prompt, cmd) {
+  const p = cmd.payload || {};
+  if (!(await tmuxNameForTty(row.tty))) {
+    const shown = await focusTty(row.tty);
+    return prompt ? `${shown} — ${await deliver(row, prompt, { cmd: p.msg || cmd.id })}` : shown;
+  }
+  // Mid-turn the words go in now and the move waits for the turn; otherwise they ride the restart.
+  if (prompt && row.working) return `${await deliver(row, prompt, { cmd: p.msg || cmd.id })} — ${await moveScreen(row, true, cmd)}`;
+  return moveScreen(row, true, cmd, prompt);
+}
+
 async function run(cmd) {
   // Type a follow-up into a session this machine already has open, addressed by its tab's tty.
   if (cmd.kind === 'follow_up') {
@@ -208,8 +241,9 @@ async function run(cmd) {
   }
 
   // Show a running session in a Terminal window, or put it back in the background (data-layer
-  // `session_window`). Showing attaches a window to its tmux session and hiding detaches it, so the
-  // session does not restart either way (tmux.js). A parked one asked to be shown is resumed, shown.
+  // `session_window`). A session on the screen runs straight in a Terminal window and one in the
+  // background headless in tmux, so moving it between the two restarts it with its whole conversation
+  // (`claude --resume`). A parked one asked to be shown is resumed, shown.
   if (cmd.kind === 'show_session') {
     const p = cmd.payload || {};
     const id = String(p.session || '').trim();
@@ -222,17 +256,11 @@ async function run(cmd) {
       return run({ ...cmd, kind: 'resume_session', payload: { ...p, show: true } });
     }
     if (!row.tty) throw new Error(`no terminal recorded for ${id}`);
-    if (show) return `${id}: ${await showTty(row.tty)}`;
-    const hidden = await hideTty(row.tty);
-    if (hidden) return `${id}: ${hidden}`;
-    // A session in a Terminal window of its own, from before sessions ran headless. It goes to the
-    // background by restarting it there with its whole conversation, which a turn in flight would lose.
-    if (row.origin === 'adopted') throw new Error(`${id} was opened by hand in Terminal, so its window is his to close`);
-    if (row.working) throw new Error(`${id} is in the middle of a turn; it can go to the background once the turn ends`);
-    if (!row.claude_session_id) throw new Error(`${id} has no conversation to restart in the background`);
-    await closeTabForTty(row.tty);
-    await patchDeskSession(id, { status: 'evicted', ended: new Date().toISOString(), working: false });
-    return run({ ...cmd, kind: 'resume_session', payload: { session: id } });
+    const headless = !!(await tmuxNameForTty(row.tty));
+    if (show && !headless) return `${id}: ${await focusTty(row.tty)}`;
+    if (!show && headless) return `${id} is already in the background`;
+    if (!show && row.origin === 'adopted') throw new Error(`${id} was opened by hand in Terminal, so its window is his to close`);
+    return `${id}: ${await moveScreen(row, show, cmd)}`;
   }
 
   // Close a Terminal window that holds only an idle shell, by its tty: the window a session working the
@@ -257,9 +285,9 @@ async function run(cmd) {
     // away every follow-up that named a running session.
     const prompt = await withAttachments((cmd.payload || {}).prompt, cmd.payload) || null;
     if (row.status === 'resident') {
-      const shown = p.show ? ` (${await showTty(row.tty)})` : '';
-      if (!prompt) return `${id} was already running${shown}`;
-      return `${id} was already running${shown} — ${await deliver(row, prompt, { cmd: p.msg || cmd.id })}`;
+      if (p.show) return `${id} was already running — ${await toScreen(row, prompt, cmd)}`;
+      if (!prompt) return `${id} was already running`;
+      return `${id} was already running — ${await deliver(row, prompt, { cmd: p.msg || cmd.id })}`;
     }
     if (!row.claude_session_id) throw new Error(`${id} has no transcript recorded — cannot resume`);
     // ONE PROCESS PER CONVERSATION. A conversation can have several parked rows (every resume makes a
@@ -268,9 +296,9 @@ async function run(cmd) {
     const running = (await deskSessionsFor('desk', 'resident'))
       .find((r) => r.claude_session_id === row.claude_session_id);
     if (running) {
-      const shown = p.show ? ` (${await showTty(running.tty)})` : '';
-      if (!prompt) return `${id}'s conversation is already running as ${running.id}${shown}`;
-      return `${id}'s conversation is already running as ${running.id}${shown} — `
+      if (p.show) return `${id}'s conversation is already running as ${running.id} — ${await toScreen(running, prompt, cmd)}`;
+      if (!prompt) return `${id}'s conversation is already running as ${running.id}`;
+      return `${id}'s conversation is already running as ${running.id} — `
         + await deliver(running, prompt, { cmd: p.msg || cmd.id });
     }
     const dir = repoDir(row.repo);
