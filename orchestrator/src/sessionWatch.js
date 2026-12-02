@@ -431,6 +431,27 @@ function finish(st) {
 }
 
 /**
+ * The `done` frame for a finished turn. `text` is the 400-character line a wall draws; `reply` is the
+ * whole answer, and `prompt` what began the turn, so the hub's event log holds the finished turn in full
+ * without a second read.
+ */
+export function turnEndBody(id, tail, turn = null) {
+  // A turn the watcher never saw (a resumed session whose first turn ended before it attached) still
+  // claims the id of the command that typed its words: without it the sender's placeholder and its
+  // wait for the answer have nothing to end on.
+  const promptCmd = !turn && tail.lastPrompt ? takeExpect(id, tail.lastPrompt) : null;
+  return { session: id, state: 'done', text: tail.lastReply.slice(0, 400),
+           reply: tail.lastReply.slice(0, TEXT_MAX),
+           prompt: tail.lastPrompt ? tail.lastPrompt.slice(0, TEXT_MAX) : null,
+           ...(promptCmd ? { prompt_cmd: promptCmd } : {}),
+           at: tail.replyAt || null, summary_coming: true,
+           // The turn in order, as this machine read it: what the hub stores, and what fills in a hub
+           // that restarted and heard none of it. Absent from the tick's report of a turn end the
+           // watcher missed, which has no list.
+           ...(turn ? { turn: turn.key, events: turn.events } : {}) };
+}
+
+/**
  * Tell the hub a turn finished: the wall redraws the session and the hub pushes its reply to the
  * phone. The watcher calls this the moment a turn ends, and each host's reconcile tick calls it for a
  * turn end fs.watch dropped. `at` identifies the turn and the hub pushes each one once, so both
@@ -442,16 +463,7 @@ export function reportTurnEnd(id, tail, turn = null) {
   // The notification does not ride on it: `summary_coming` tells the hub to hold it for the frame
   // below, which arrives seconds later carrying a sentence worth putting on a lock screen. A host that
   // does not send one (the Pi, today) simply omits the flag and the hub notifies from `done` as before.
-  // `text` is the 400-character line a wall draws; `reply` is the whole answer, and `prompt` what
-  // began the turn, so the hub's event log holds the finished turn in full without a second read.
-  return pushUntilHeard({ session: id, state: 'done', text: tail.lastReply.slice(0, 400),
-                   reply: tail.lastReply.slice(0, TEXT_MAX),
-                   prompt: tail.lastPrompt ? tail.lastPrompt.slice(0, TEXT_MAX) : null,
-                   at: tail.replyAt || null, summary_coming: true,
-                   // The turn in order, as this machine read it: what the hub stores, and what fills
-                   // in a hub that restarted and heard none of it. Absent from the tick's report of a
-                   // turn end the watcher missed, which has no list.
-                   ...(turn ? { turn: turn.key, events: turn.events } : {}) }, 'turn end')
+  return pushUntilHeard(turnEndBody(id, tail, turn), 'turn end')
     .then((heard) => {
       if (!heard) return;
       // Not awaited: the next step of the session need not wait seconds for a lock-screen sentence.

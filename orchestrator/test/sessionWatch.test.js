@@ -1,7 +1,7 @@
 // node --test orchestrator/test/*.test.js  (or `npm test` in orchestrator/)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { expectPrompt, step } from '../src/sessionWatch.js';
+import { expectPrompt, step, turnEndBody } from '../src/sessionWatch.js';
 
 const fresh = (id) => ({ id, said: null, queue: [], echo: null, turn: null, onActivity() {} });
 const user = (text) => ({ type: 'user', uuid: `u-${text.length}`, timestamp: '2026-10-22T19:57:25.595Z',
@@ -34,6 +34,22 @@ test('words nobody registered carry no id', () => {
   expectPrompt('hub-d', 'what was typed', 'msg-4');
   assert.equal(run(fresh('hub-d'), user('something else'), false)[0].cmd, undefined);
   assert.equal(run(fresh('hub-e'), user('what was typed'), false)[0].cmd, undefined);
+});
+
+// A resumed session whose first turn ends before the watcher attaches is reported only by the tick,
+// from the transcript. Its prompt still has to carry the sender's id, or the sender waits for an
+// answer it already has.
+test('a turn end the watcher missed claims the id its prompt was typed with', () => {
+  expectPrompt('hub-r', 'resumed words', 'msg-r');
+  const tail = { lastReply: 'Answered.', lastPrompt: 'resumed words', replyAt: '2026-12-02T01:48:41Z' };
+  assert.equal(turnEndBody('hub-r', tail).prompt_cmd, 'msg-r');
+  assert.equal(turnEndBody('hub-r', tail).prompt_cmd, undefined);
+});
+
+test('a turn end with its list leaves the id to the prompt frame in it', () => {
+  expectPrompt('hub-s', 'watched words', 'msg-s');
+  const tail = { lastReply: 'Answered.', lastPrompt: 'watched words' };
+  assert.equal(turnEndBody('hub-s', tail, { key: 't1', events: [] }).prompt_cmd, undefined);
 });
 
 // Parking a session types `/exit` into it. That is the machine closing the session, not the user
