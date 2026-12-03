@@ -7,7 +7,7 @@
 # apostrophes and newlines in it — and threading that through tmux's command string is a quoting
 # problem with no safe answer. Reading it here means it is never shell syntax at any point.
 set -uo pipefail
-DIR="$1"; NAME="$2"; PROMPT_FILE="${3:-}"; RESUME_ID="${4:-}"; SESSION_ID="${5:-}"; CGROUP="${6:-}"; INCIDENT="${7:-}"
+DIR="$1"; NAME="$2"; PROMPT_FILE="${3:-}"; RESUME_ID="${4:-}"; SESSION_ID="${5:-}"; CGROUP="${6:-}"; INCIDENT="${7:-}"; NOTE_FILE="${8:-}"
 HERE="$(dirname "$0")"
 
 # Into the session's own memory cgroup (pi-desk/cgroups.js) BEFORE claude starts, so claude, its tool
@@ -89,6 +89,11 @@ EXTRA=(--chrome --remote-control "$NAME")
 if [ "${DESK_MACHINE:-pi}" = fly ]; then
   SYS_TEXT="$(cat "$HERE/fly-session.txt")"
   EXTRA=()
+fi
+# A session moved here from another machine is told why, and how to carry on (orchestrator/movednote.js).
+if [ -n "$NOTE_FILE" ] && [ -s "$NOTE_FILE" ]; then
+  SYS_TEXT="$SYS_TEXT"$'\n\n'"$(cat "$NOTE_FILE")"
+  rm -f "$NOTE_FILE"
 fi
 
 # An ops-responder incident session (index.js isIncident) starts through the health repo's launcher,

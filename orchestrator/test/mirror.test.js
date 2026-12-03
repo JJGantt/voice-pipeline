@@ -25,6 +25,39 @@ test('rewrites the interrupt the move left on the cut-off turn', () => {
   assert.equal(out.at(-1), '');
 });
 
+test('finds the interrupt behind a turn a queued notification started after the C-c', () => {
+  // Fly, 2026-12-03: C-c cut off transfer_session, three finished background tasks were queued, and the
+  // process answered them with one more turn ("I've stopped and haven't moved") before it exited.
+  const text = [
+    rec({ type: 'user', message: { content: 'move yourself to the Mac' } }),
+    rec({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'mcp__data__transfer_session' }] } }),
+    rec({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: REJECT, is_error: true }] },
+          toolUseResult: 'User rejected tool use' }),
+    rec({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }),
+    rec({ type: 'user', message: { content: '<task-notification>\n<task-id>b1</task-id>\n</task-notification>' } }),
+    rec({ type: 'assistant', message: { content: [{ type: 'text', text: "I've stopped and haven't moved." }] } }),
+    rec({ type: 'system', subtype: 'turn_duration' }),
+  ].join('\n');
+  const out = unmarkMoveInterrupt(text, { from: 'fly', to: 'mac' }).split('\n');
+  assert.match(JSON.parse(out[2]).message.content[0].content, /moved from Fly to the Mac/);
+  assert.equal(JSON.parse(out[2]).toolUseResult, JSON.parse(out[2]).message.content[0].content);
+  assert.match(JSON.parse(out[3]).message.content[0].text, /move from Fly, not by Jared/);
+  assert.equal(out[0], text.split('\n')[0]);
+});
+
+test('leaves an interrupt the session answered without a notification, or one before a typed prompt', () => {
+  const answered = [
+    rec({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }),
+    rec({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok, stopping' }] } }),
+  ].join('\n');
+  assert.equal(unmarkMoveInterrupt(answered), answered);
+  const typed = [
+    rec({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }),
+    rec({ type: 'user', message: { content: 'actually do the other thing' } }),
+  ].join('\n');
+  assert.equal(unmarkMoveInterrupt(typed), typed);
+});
+
 test('leaves a transcript with no trailing interrupt untouched', () => {
   const text = [
     rec({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: REJECT }] } }),

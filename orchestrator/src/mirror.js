@@ -52,40 +52,65 @@ export function localize(text) {
 // exists to let it finish.
 const REJECTED = "The user doesn't want to proceed with this tool use.";
 const INTERRUPTED = '[Request interrupted by user';
-const MOVED_RESULT = 'Not finished: the session was moved from the Pi to the Mac while this was running, and '
-  + 'everything it had started on the Pi was stopped. Jared did not reject or interrupt it. Run it again here.';
-const MOVED_INTERRUPT = '[Cut off by the move from the Pi, not by Jared]';
+const NOTIFICATION = '<task-notification>';
+const NAMES = { mac: 'the Mac', pi: 'the Pi', fly: 'Fly' };
+const movedResult = (from, to) => `Not finished: the session was moved from ${NAMES[from] || 'another machine'} to `
+  + `${NAMES[to] || 'this machine'} while this was running, and everything it had started there was stopped. `
+  + 'Jared did not reject or interrupt it. Run it again here.';
+const movedInterrupt = (from) => `[Cut off by the move from ${NAMES[from] || 'another machine'}, not by Jared]`;
 
 /**
  * Rewrite the interrupt records the move left at the end of a transcript into what actually happened.
- * Only the trailing run after the last assistant record is touched — that is the turn the move cut off;
- * an interrupt anywhere earlier was the user's.
+ *
+ * Only the cut-off turn is touched. Usually that is the trailing run after the last assistant record,
+ * but C-c does not always end the process's turns: a background task that finished just before the
+ * close queues a notification, and Claude Code answers it with one more turn on the old machine before
+ * it exits, obeying the "STOP" it was just handed. So the interrupt may sit behind turns that a
+ * `<task-notification>` started, and those are skipped to reach it. An assistant record with no
+ * notification between it and an interrupt means the session answered that interrupt itself, so it was
+ * not the move's and is left alone; so is anything before a prompt Jared typed.
  */
-export function unmarkMoveInterrupt(text) {
+export function unmarkMoveInterrupt(text, { from = 'pi', to = 'mac' } = {}) {
   const lines = text.split('\n');
   let changed = false;
+  let hit = false;            // the cut-off turn's records have been reached
+  let answered = false;       // an assistant record since the last notification, scanning backwards
   for (let i = lines.length - 1; i >= 0; i--) {
     if (!lines[i].trim()) continue;
     let rec;
     try { rec = JSON.parse(lines[i]); } catch { continue; }
-    if (rec.type === 'assistant') break;
+    if (rec.type === 'assistant') {
+      if (hit) break;
+      answered = true;
+      continue;
+    }
     const c = rec.type === 'user' ? rec.message?.content : null;
     if (!Array.isArray(c) && typeof c !== 'string') continue;
-    let hit = false;
-    if (typeof c === 'string') {
-      if (c.startsWith(INTERRUPTED)) { rec.message.content = MOVED_INTERRUPT; hit = true; }
-    } else {
+    const texts = typeof c === 'string' ? [c] : c.filter((b) => b.type === 'text').map((b) => b.text || '');
+    const results = typeof c === 'string' ? [] : c.filter((b) => b.type === 'tool_result');
+    const isInterrupt = texts.some((t) => t.startsWith(INTERRUPTED))
+      || results.some((b) => (typeof b.content === 'string' ? b.content.startsWith(REJECTED)
+        : Array.isArray(b.content) && b.content.some((x) => x.text?.startsWith(REJECTED))));
+    if (!isInterrupt) {
+      if (texts.length && texts.every((t) => t.trimStart().startsWith(NOTIFICATION))) { answered = false; continue; }
+      if (results.length) continue;
+      if (hit || texts.some((t) => t.trim())) break;   // a prompt Jared typed: nothing before it is the move's
+      continue;
+    }
+    if (answered) break;
+    hit = true;
+    if (typeof c === 'string') rec.message.content = movedInterrupt(from);
+    else {
       for (const b of c) {
-        if (b.type === 'text' && b.text?.startsWith(INTERRUPTED)) { b.text = MOVED_INTERRUPT; hit = true; }
+        if (b.type === 'text' && b.text?.startsWith(INTERRUPTED)) b.text = movedInterrupt(from);
         if (b.type !== 'tool_result') continue;
-        if (typeof b.content === 'string' && b.content.startsWith(REJECTED)) { b.content = MOVED_RESULT; hit = true; }
-        if (Array.isArray(b.content) && b.content.some((x) => x.text?.startsWith(REJECTED))) {
-          b.content = [{ type: 'text', text: MOVED_RESULT }]; hit = true;
+        if ((typeof b.content === 'string' && b.content.startsWith(REJECTED))
+            || (Array.isArray(b.content) && b.content.some((x) => x.text?.startsWith(REJECTED)))) {
+          b.content = typeof b.content === 'string' ? movedResult(from, to) : [{ type: 'text', text: movedResult(from, to) }];
         }
       }
     }
-    if (!hit) continue;
-    if (typeof rec.toolUseResult === 'string') rec.toolUseResult = MOVED_RESULT;   // "User rejected tool use"
+    if (typeof rec.toolUseResult === 'string') rec.toolUseResult = movedResult(from, to);   // "User rejected tool use"
     lines[i] = JSON.stringify(rec);
     changed = true;
   }
@@ -318,13 +343,13 @@ async function fetchParts(claudeId) {
  * Returns the file's path, or null if nothing has been mirrored — the honest answer for a session that
  * never wrote a whole line, and far better than resuming an empty one.
  */
-export async function mirrorDown(claudeId, cwd, { movedMidTurn = false } = {}) {
+export async function mirrorDown(claudeId, cwd, { movedMidTurn = false, from = 'pi', to = 'mac' } = {}) {
   const chunks = await fetchParts(claudeId);
   if (!chunks.length) return null;
   const dir = projectDir(cwd);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${claudeId}.jsonl`);
   const text = localize(assemble(chunks).toString('utf8'));
-  fs.writeFileSync(file, movedMidTurn ? unmarkMoveInterrupt(text) : text, { mode: 0o600 });
+  fs.writeFileSync(file, movedMidTurn ? unmarkMoveInterrupt(text, { from, to }) : text, { mode: 0o600 });
   return file;
 }

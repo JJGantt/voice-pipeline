@@ -28,6 +28,7 @@ import { mirrorUp, mirrorReset } from './mirror.js';
 import { readTail, turnBoundary, TEXT_MAX } from './transcripts.js';
 import { syncSessionWatch, reportTurnEnd } from './sessionWatch.js';
 import { relayFirstReply } from './relay.js';
+import { dueMove } from './movednote.js';
 import { reapIdle } from './idle.js';
 import { closeHuskForTty, closeTabForTty } from './applescript.js';
 import { sessionOf, backgroundOf } from './discover.js';
@@ -386,6 +387,7 @@ async function reconcile(row, proc, startup = false) {
   }
   // The net under the watcher for a self-close whose turn end fs.watch dropped.
   if (alive && !busy && row.close_after_turn) await closeAfterTurn(row.id, tail);
+  if (alive && !busy && row.move_after_turn) await moveAfterTurn(row.id, tail);
 }
 
 // Until the first tick has completed: see the restart case in reconcile.
@@ -424,6 +426,30 @@ async function closeAfterTurn(id, tail) {
     await patchDeskSession(id, patch);
     console.log(`[desk-sessions] closed ${id} after its reply, as it asked`);
   } finally { closing.delete(id); }
+}
+
+/**
+ * Move a session that asked to move itself (transfer_session on its own row stamps `move_after_turn`),
+ * once the turn it asked in has ended. The move itself is the ordinary transfer, run through the queue
+ * like any other, with `self` so the destination restarts its turn and says it moved itself. Re-reads
+ * the row: the stamp is written mid-turn, after the tick the watcher's rows came from.
+ */
+const moving = new Set();
+async function moveAfterTurn(id, tail) {
+  if (moving.has(id)) return;
+  moving.add(id);
+  try {
+    const row = await deskSession(id);
+    const rec = row?.pid ? sessionOf(row.pid) : null;
+    const move = dueMove(row, tail, rec?.busy === true);
+    if (!move) return;
+    await patchDeskSession(id, { move_after_turn: null });
+    await insertCommand('transfer_session', { target: 'mac', session: id, to: move.to, self: true,
+                                              ...(move.show ? { show: true } : {}) });
+    console.log(`[desk-sessions] ${id} finished its turn; moving it to ${move.to}, as it asked`);
+  } catch (e) {
+    console.error(`[desk-sessions] moving ${id} after its turn, as it asked, failed:`, e.message);
+  } finally { moving.delete(id); }
 }
 
 /**
@@ -538,7 +564,7 @@ async function tick() {
       patchDeskSession(id, { working: true, active_at: at })
         .catch((e) => console.error('[desk-sessions] turn-start patch:', e.message));
     },
-    (id, tail) => closeAfterTurn(id, tail),
+    (id, tail) => Promise.all([closeAfterTurn(id, tail), moveAfterTurn(id, tail)]),
     mirrorAsWritten);
   startupTick = false;
 }

@@ -45,6 +45,7 @@ import { sessionOf, backgroundOf } from '../orchestrator/src/discover.js';
 import { codexSessionOf, codexReady } from '../orchestrator/src/codex.js';
 import { sweepScratch } from './scratch.js';
 import { forwardMovedFollowUp } from './moved.js';
+import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
 import { setupCgroups, limitSession, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
 import { syncSessionWatch, reportTurnEnd, expectPrompt } from '../orchestrator/src/sessionWatch.js';
@@ -249,6 +250,30 @@ async function closeAfterTurn(name, tail) {
   } finally { closing.delete(name); }
 }
 
+/**
+ * Move a session that asked to move itself (transfer_session on its own row stamps `move_after_turn`),
+ * once the turn it asked in has ended: the ordinary transfer, through the queue like any other, with
+ * `self` so the destination restarts its turn and says it moved itself (movednote.js dueMove).
+ */
+const selfMoving = new Set();
+async function moveAfterTurn(name, tail) {
+  if (selfMoving.has(name)) return;
+  selfMoving.add(name);
+  try {
+    const row = (await sb(`desk_sessions?id=eq.${encodeURIComponent(name)}&select=*`))?.[0];
+    const move = dueMove(row, tail, row?.pid ? sessionOf(row.pid)?.busy === true : false);
+    if (!move) return;
+    await sb(`desk_sessions?id=eq.${encodeURIComponent(name)}`, {
+      method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ move_after_turn: null }),
+    });
+    await sendCommand('transfer_session', { target: MACHINE, session: name, to: move.to, self: true,
+                                            ...(move.show ? { show: true } : {}) });
+    console.log(`[pi-desk] ${name} finished its turn; moving it to ${move.to}, as it asked`);
+  } catch (e) {
+    console.error(`[pi-desk] moving ${name} after its turn, as it asked, failed:`, e.message);
+  } finally { selfMoving.delete(name); }
+}
+
 /** Close a session so it can be resumed later, and record that it was parked. */
 async function park(name, extra = {}) {
   await evict(name);
@@ -393,10 +418,8 @@ async function handResume(row, target, { prompt = null, msg = null, moved = null
  * Codex one, or one with no conversation yet) stays, unthrottled; its hard ceiling still keeps the rest
  * of the Pi safe, and tool.sh makes the command that crosses it the thing that dies, not the session.
  */
-// The message that restarts a moved session's turn where it lands. It shows in the feeds as the prompt
-// that turn answers, so it is a bare label saying what sent it — never a word like "Continue", which a
-// session that had just proposed something would take as the user approving it.
-const MOVED_MARKER = '[Moved from the Pi]';
+// The message that restarts a moved session's turn where it lands (movednote.js says why it is a label).
+const MOVED_MARKER = movedMarker(MACHINE);
 const moving = new Set();
 async function onHeavy(name, usage) {
   if (moving.has(name)) return;
@@ -557,6 +580,7 @@ async function fence(name, where) {
 
 async function reconcileSessions() {
   const selfClose = [];   // sessions that asked to close themselves and have finished their turn
+  const selfMove = [];    // and those that asked to move themselves
   const live = await liveSessions();
   // Conversations another machine holds resident, for fencing below: one read per tick.
   const elsewhere = new Map(((await sb(`desk_sessions?status=eq.resident&worker=neq.${WORKER}`
@@ -698,11 +722,13 @@ async function reconcileSessions() {
     // And under the watcher's self-close, for the same dropped turn end. Closed after this loop, so
     // the publish above cannot land after the park and mark it running again.
     if (!busy && row?.close_after_turn) selfClose.push([name, tail]);
+    if (!busy && row?.move_after_turn) selfMove.push([name, tail]);
   }
   for (const [name, tail] of selfClose) {
     const i = residents.findIndex((r) => r.name === name);
     if (await closeAfterTurn(name, tail) && i >= 0) residents.splice(i, 1);
   }
+  for (const [name, tail] of selfMove) await moveAfterTurn(name, tail);
 
   // Rows we publish that tmux no longer has: mark evicted rather than delete, so the transcript stays
   // reachable and the session can be resumed. Only genuinely forgotten sessions are deleted, and only
@@ -763,7 +789,7 @@ async function reconcileSessions() {
         body: JSON.stringify({ working: true, active_at: at }),
       }).catch((e) => console.error('[pi-desk] turn-start patch:', e.message));
     },
-    (id, tail) => closeAfterTurn(id, tail),
+    (id, tail) => Promise.all([closeAfterTurn(id, tail), moveAfterTurn(id, tail)]),
     mirrorAsWritten);
 
   const kept = await reapIdleSessions(residents);
@@ -918,7 +944,7 @@ const REPORT_DIRECTIVE =
 const INCIDENT_LAUNCHER = path.join(REPO_ROOT, 'health', 'responder', 'bin', 'incident-claude');
 const isIncident = (label) => /^Incident: /.test(String(label || ''));
 
-function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claude', incident = false) {
+function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claude', incident = false, note = null) {
   const session = reuse || `hub-${name}-${Date.now().toString(36)}`;
   // The Remote Control name is an IDENTITY in the Claude app and must be unique per SESSION. The
   // tmux name already carries a timestamp suffix for exactly that reason, so the RC name reuses it
@@ -940,6 +966,12 @@ function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claud
     promptFile = path.join(os.tmpdir(), `pi-desk-${session}.txt`);
     fs.writeFileSync(promptFile, prompt, { mode: 0o600 });
   }
+  // A moved session's note joins its system prompt; a file for the same reason as the prompt.
+  let noteFile = '';
+  if (note) {
+    noteFile = path.join(os.tmpdir(), `pi-desk-${session}-note.txt`);
+    fs.writeFileSync(noteFile, note, { mode: 0o600 });
+  }
 
   // The session's cgroup exists before it starts; launch.sh moves itself in before exec'ing claude, so
   // nothing the session ever runs is charged anywhere else.
@@ -947,7 +979,7 @@ function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claud
   const cg = FLY ? '' : limitSession(session);
   if (!FLY) watchSession(session, onHeavy);
   const args = ['new-session', '-d', '-s', session, '-c', dir, launcher, dir, rcName, promptFile, resumeId || '', session, cg,
-                incident ? INCIDENT_LAUNCHER : ''];
+                incident ? INCIDENT_LAUNCHER : '', noteFile];
   // The first of these spawns creates the tmux SERVER, and the server keeps this environment for
   // its whole life — every later session in it inherits the lot, including ones a person opens by
   // hand. run.sh loaded worker/.env into this process, so without scrubbing here the server carries
@@ -1041,7 +1073,7 @@ function resumeArgs(row, { prompt = null, report = false, commandId = null, msg 
 
 async function startSession({ name, prompt, resumeId = null, commandId = null, report = false, label = null,
                               knownClaudeId = null, transcriptPath = null, mirrorOffset = null, origin = null,
-                              reuse = null, msg = null, agent = 'claude' }) {
+                              reuse = null, msg = null, agent = 'claude', note = null }) {
   // Reroute: another machine may well have what this one lacks, so the command is handed on (runCommand).
   if (agent === 'codex' && !codexReady()) throw new Reroute(`Codex is not signed in on the ${FLY ? 'Fly machine' : 'Pi'}`);
   const incident = isIncident(label);
@@ -1070,7 +1102,7 @@ async function startSession({ name, prompt, resumeId = null, commandId = null, r
   // doing, and a report on a one-line change is noise — so it is opt-in, set by the voice tool
   // when the user actually asks. A bare session with no prompt has nothing to report on either way.
   const full = [warning, spoken, (report && spoken) ? REPORT_DIRECTIVE : null].filter(Boolean).join('\n\n');
-  const session = launch(dir, name, full, resumeId, reuse, agent, incident);
+  const session = launch(dir, name, full, resumeId, reuse, agent, incident, note);
   // The sender's message id, stamped on the prompt these words become, exactly as a follow-up typed
   // into a running session is (`typeInto`). Without it the device that sent the words never sees its
   // own id come back, and its placeholder stays under the whole turn.
@@ -1227,13 +1259,15 @@ async function run(cmd) {
     if (!row) throw new Error(`no such session: ${id}`);
     if (!row.claude_session_id) throw new Error(`${id} has no transcript recorded — nothing to hand over`);
     if (row.agent === 'codex') throw new Error(`${id} is a Codex session, and Codex sessions do not move between machines`);
-    // A session that moves ITSELF — because the work needs the Mac (an iOS build, the login keychain) —
-    // is always mid-turn: the move is the tool call it is making. Closing it cuts that turn off, so
-    // the Mac restarts it with the marker and the moved note, as for heavy work (onHeavy), or it lands
+    // A session that moved ITSELF arrives here only after its turn ended (`self`, move_after_turn), so
+    // nothing is cut off, and the destination starts its next turn with the marker and a note saying
+    // it moved itself. One moved by someone else while it is working IS cut off: the destination
+    // restarts the turn with the marker and the moved note, as for heavy work (onHeavy), or it lands
     // there idle and the task stops. Read from the live process before it is closed.
+    const self = (cmd.payload || {}).self === true;
     const pid = (await liveSessions()).find((l) => l.name === id)?.pid;
     const rec = pid ? sessionOf(pid) : null;
-    const midTurn = to === 'mac' && rec?.busy === true && !rec.waiting;
+    const midTurn = !self && rec?.busy === true && !rec.waiting;
     // Woken before the session is closed: a Fly that will not answer leaves it running here.
     if (to === 'fly' && !FLY) await wakeFly();
     // Marking the row transferred is the claim, conditional on it still being resident here: a second
@@ -1241,7 +1275,7 @@ async function run(cmd) {
     // of asking the destination for a second copy of a conversation that is already running there.
     const won = await sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.resident`, {
       method: 'PATCH', headers: { Prefer: 'return=representation' },
-      body: JSON.stringify({ status: 'transferred', ended: new Date().toISOString(), working: false }),
+      body: JSON.stringify({ status: 'transferred', ended: new Date().toISOString(), working: false, move_after_turn: null }),
     });
     if (!won?.length) throw new Error(`${id} is not resident here (${row.status}), so it is not handed over again`);
     try {
@@ -1259,7 +1293,9 @@ async function run(cmd) {
                                              label: row.label, origin: row.origin || 'dispatched', from: MACHINE,
                                              // Moved to the Mac to be looked at: shown there in a window.
                                              ...((cmd.payload || {}).show ? { show: true } : {}),
-                                             ...(midTurn ? { prompt: MOVED_MARKER, moved: 'it was transferred there while working, so it can use the Mac', mid_turn: true } : {}) });
+                                             ...(self ? { prompt: MOVED_MARKER, moved: 'it moved itself there with transfer_session', self: true }
+                                               : midTurn ? { prompt: MOVED_MARKER, moved: `it was transferred to ${machineName(to)} while working`, mid_turn: true }
+                                               : {}) });
     } catch (e) {
       // Nothing was asked to pick it up, so it is left parked and resumable rather than marked as moved.
       await sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.transferred`, {
@@ -1285,10 +1321,10 @@ async function run(cmd) {
       if (why) throw new Reroute(`no room on the Pi: ${why}`);
     }
     const { dir } = await ensureRepo(name);
-    const { moved, mid_turn: midTurn } = cmd.payload || {};
-    // A session the Pi moved mid-turn was closed with C-c, which Claude Code records as the user rejecting
+    const { moved, mid_turn: midTurn, self, from } = cmd.payload || {};
+    // A session moved mid-turn was closed with C-c, which Claude Code records as the user rejecting
     // the step it was on; mirrorDown rewrites those records so the session carries on here.
-    const file = await mirrorDown(claudeId, dir, { movedMidTurn: !!(moved && midTurn) });
+    const file = await mirrorDown(claudeId, dir, { movedMidTurn: !!(moved && midTurn), from, to: MACHINE });
     // Nothing mirrored means the session never wrote a whole line. Resuming would open an empty
     // conversation wearing its id, which is worse than not resuming at all.
     if (!file) throw new Error(`nothing has been mirrored for ${claudeId}`);
@@ -1303,6 +1339,9 @@ async function run(cmd) {
                           label: (cmd.payload || {}).label || null,
                           origin: (cmd.payload || {}).origin || 'dispatched',
                           knownClaudeId: claudeId, transcriptPath: file,
+                          // What it is told about the move, in its system prompt (launch.sh), as on the Mac.
+                          note: moved ? movedNote({ why: moved, from, to: MACHINE,
+                                                    how: self ? 'self' : midTurn ? 'mid_turn' : 'between_turns' }) : null,
                           // Everything already uploaded stays uploaded: this machine appends from here.
                           mirrorOffset: fs.statSync(file).size });
   }

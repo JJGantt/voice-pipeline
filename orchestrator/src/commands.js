@@ -40,10 +40,8 @@ import { beginLaunch, endLaunch, tickSoon, onTurnEnd } from './deskSessions.js';
 import { watchTable } from './realtime.js';
 import { isKnownRepo } from './repos.js';
 
-// What a session the Pi closed for doing heavy work is told when it resumes here: what happened, then
-// one of two endings, for a session cut off mid-turn and for one that was waiting on the user.
-const [MOVED_NOTE, MOVED_MID_TURN, MOVED_BETWEEN_TURNS] = fs.readFileSync(new URL('../moved-session.txt', import.meta.url), 'utf8')
-  .split(/^---$/m).map((s) => s.trim());
+// What a moved session is told when it resumes here, and the label that restarts its turn.
+import { movedNote, movedMarker } from './movednote.js';
 import { ensureTrusted } from './trust.js';
 import { openFreshTab, openCodexTab, sendToTty, closeTabForTty, noteStarted, interruptTty, screenOfTty,
          focusTty, closeShellWindow, programsOn } from './applescript.js';
@@ -366,6 +364,9 @@ async function run(cmd) {
         target: to, claude_session_id: row.claude_session_id, repo: row.repo,
         label: row.label, origin: row.origin || 'dispatched', from: 'mac',
         ...((cmd.payload || {}).show ? { show: true } : {}),
+        // A session that moved ITSELF is sent here only after its turn ended (move_after_turn), so
+        // nothing was cut off; its next turn starts there, with the note saying it moved itself.
+        ...((cmd.payload || {}).self ? { prompt: movedMarker('mac'), moved: 'it moved itself there with transfer_session', self: true } : {}),
       });
     } catch (e) {
       // Nothing was asked to pick it up, so it is left parked and resumable rather than marked as moved.
@@ -382,10 +383,10 @@ async function run(cmd) {
     const repo = String((cmd.payload || {}).repo || 'root').trim();
     if (!claudeId) throw new Error('no session id to resume');
     const dir = repoDir(repo);
-    const { moved, mid_turn: midTurn } = cmd.payload || {};
+    const { moved, mid_turn: midTurn, self, from } = cmd.payload || {};
     // A session the Pi moved mid-turn was closed with C-c, which Claude Code records as the user rejecting
     // the step it was on; mirrorDown rewrites those records so the session carries on here.
-    const file = await mirrorDown(claudeId, dir, { movedMidTurn: !!(moved && midTurn) });
+    const file = await mirrorDown(claudeId, dir, { movedMidTurn: !!(moved && midTurn), from, to: 'mac' });
     // Nothing mirrored means the session never sat idle long enough to be uploaded. Resuming would
     // open an empty conversation wearing its id, which is worse than not resuming at all.
     if (!file) throw new Error(`nothing has been mirrored for ${claudeId}`);
@@ -401,7 +402,7 @@ async function run(cmd) {
       // A prompt rides along when the Pi hands over a resume it had no room for (pi-desk handResumeToMac),
       // and `moved` when it closed a session mid-turn for doing heavy work there (pi-desk onHeavy).
       const note = moved
-        ? `${MOVED_NOTE.replace('{why}', String(moved))}\n\n${midTurn ? MOVED_MID_TURN : MOVED_BETWEEN_TURNS}` : null;
+        ? movedNote({ why: moved, from, to: 'mac', how: self ? 'self' : midTurn ? 'mid_turn' : 'between_turns' }) : null;
       const raw = await openFreshTab(dir, repo, prompt, sessionId, claudeId, note,
                                      (cmd.payload || {}).label || null, (cmd.payload || {}).show === true);
       const [how, tty] = String(raw).split('\t');
