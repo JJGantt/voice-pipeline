@@ -354,14 +354,23 @@ uploads from one stale offset would overlap. `mirrorDown` drops any overlap it s
 upload re-reads the row first and mirrors only a session still resident on this worker, so a copy left on
 a machine that a session moved away from cannot write over the mirror its new machine appends to.
 
-A session the Pi moves mid-turn is closed with C-c — for memory (`pi-desk` `onHeavy`), or by a
-`transfer_session` to the Mac that arrives while it is working, which is every session that moves
-ITSELF because its work needs the Mac (the call is the step in flight). Both send `[Moved from the
-Pi]` as the prompt that restarts the turn, plus the moved note; without them the session resumes
-idle and the task stops. Claude Code
-records that as the user rejecting the step it was on, with an instruction to stop and wait. On the way
-down `mirrorDown` rewrites those trailing records (`unmarkMoveInterrupt`) when the command says
-`moved` + `mid_turn`; without it the resumed session obeys the fake rejection and the work stops.
+A session moved mid-turn is closed with C-c: by the Pi for memory (`pi-desk` `onHeavy`), or by a
+`transfer_session` someone else sends while it is working. Both send `[Moved from <source>]` as the prompt
+that restarts the turn, plus the moved note (`orchestrator/src/movednote.js`, which names the real source
+and destination; the Pi and Fly put it in the system prompt through `launch.sh`'s eighth argument, the Mac
+through `openFreshTab`); without them the session resumes idle and the task stops. Claude Code records the
+C-c as the user rejecting the step it was on, with an instruction to stop and wait. On the way down
+`mirrorDown` rewrites those records (`unmarkMoveInterrupt`) when the command says `moved` + `mid_turn`;
+without it the resumed session obeys the fake rejection and the work stops. The records are not always in
+the last turn: a background task that finished just before the C-c queues a notification, and the old
+process answers it with one more turn before it exits, so the rewrite looks past turns a
+`<task-notification>` started.
+
+A session that moves ITSELF is never cut off. Its `transfer_session` stamps `desk_sessions.move_after_turn`
+(data-layer, migration 00246) and tells it to end its turn; the host transfers it once that turn has
+replied (`moveAfterTurn`, `dueMove`), with `self` in the payload, and the destination starts its next turn
+with the marker and the note's "it moved itself" ending. Closing it inside its own call is what made the
+old machine answer Jared that the move had been cancelled.
 
 The one rewrite that makes a transcript portable is the home directory: `/Users/jaredgantt` on the
 Mac, `/home/jaredgantt` on the Pi. `localize()` does it on the way down. Without it the resumed
