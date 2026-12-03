@@ -1253,6 +1253,14 @@ async function run(cmd) {
     const name = safeName((cmd.payload || {}).repo);
     if (!claudeId) throw new Error('no session id to resume');
     if (!name) throw new Error(`unusable project name: ${JSON.stringify((cmd.payload || {}).repo)}`);
+    // Admission, as for a new session: idle sessions are parked to fit it, and a resume that still does
+    // not fit is handed to the next machine (runCommand). Evacuation needs it most: a machine has just
+    // died, its sessions arrive here at once, and the Pi may already be over its swap ceiling. Resuming
+    // regardless is what locks the board up until the hardware watchdog resets it.
+    if (!FLY) {
+      const why = await makeRoom(await residentsNow(), name);
+      if (why) throw new Reroute(`no room on the Pi: ${why}`);
+    }
     const { dir } = await ensureRepo(name);
     const { moved, mid_turn: midTurn } = cmd.payload || {};
     // A session the Pi moved mid-turn was closed with C-c, which Claude Code records as the user rejecting
@@ -1305,9 +1313,11 @@ async function run(cmd) {
       });
       if (!won?.length) continue;   // it moved or ended while this ran
       try {
-        await run({ id: randomUUID(), kind: 'resume_mirrored',
-                    payload: mirroredPayload(row, { target: MACHINE, from: machine,
-                                                    prompt: row.working ? MOVED_DEAD_MARKER(machine) : null }) });
+        // runCommand, not run: a resume with no room here goes on to the next machine (Fly when the
+        // Mac is the one that died) instead of being forced onto a full Pi.
+        await runCommand({ id: randomUUID(), kind: 'resume_mirrored',
+                           payload: mirroredPayload(row, { target: MACHINE, from: machine,
+                                                           prompt: row.working ? MOVED_DEAD_MARKER(machine) : null }) });
         moved.push(row.id);
       } catch (e) {
         // Not resumed here, so it is handed back to its row as it was rather than left marked as moved.

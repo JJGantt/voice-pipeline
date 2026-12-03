@@ -213,7 +213,11 @@ lid; `responder unreachable`; `answered <status>`), with the cause on a second l
 15s of silence and writes an `evacuate` command (`{machine}`) for Fly, or for the other home machine when
 it is live. The consumer that takes it claims every resident session of that machine's worker by marking
 its row `transferred` (conditional on it still being resident, so only one machine wins each), resumes
-it from the mirror, and restarts a session that was mid-turn with `MOVED_DEAD_MARKER`. Codex sessions and
+it from the mirror, and restarts a session that was mid-turn with `MOVED_DEAD_MARKER`. On the Pi each
+resume passes the same admission as a new session (`makeRoom`: park idle sessions, then the memory and
+swap ceiling), and one that still does not fit is handed to the next machine (Fly when the Mac is the one
+evacuated): a whole machine's sessions arriving at once on a Pi already past its swap ceiling locks the
+board until its 15 s hardware watchdog resets it. Codex sessions and
 ones with nothing mirrored cannot move; they are named in the answer and reported as errors. A Mac
 session Jared opened by hand or typed into at the Mac never moves (`route.js` `staysOnMachine`): it is
 work in front of him, and a closed lid or a Wi-Fi drop must not take it away.
