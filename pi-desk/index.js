@@ -313,7 +313,33 @@ async function sendCommand(kind, payload) {
     method: 'POST', headers: { Prefer: 'return=minimal' },
     body: JSON.stringify({ id, kind, payload }),
   });
+  if (payload.target === 'mac' && !FLY) confirmMac(id, kind, payload);
   return id;
+}
+
+// A command for the Mac expects an answer: an awake Mac claims it (pending -> running) within seconds.
+// Its presence row takes 90 s to go stale, so a Mac that has just frozen or crashed still looks awake
+// when the command is sent, and the command would sit until the Mac came back. One still pending after
+// MAC_CONFIRM_MS is taken back (conditional on it still being pending, so a Mac that claims it at the
+// last moment keeps it) and sent to Fly. That is a fallback catching a failure, so it is an error.
+const MAC_CONFIRM_MS = 20_000;
+function confirmMac(id, kind, payload) {
+  const t = setTimeout(async () => {
+    try {
+      const won = await sb(`desk_commands?id=eq.${id}&status=eq.pending`, {
+        method: 'PATCH', headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ status: 'error', detail: `rerouted: no answer from the Mac in ${MAC_CONFIRM_MS / 1000}s`,
+                               updated: new Date().toISOString() }),
+      });
+      if (!won?.length) return;   // the Mac took it
+      // `path` is the Mac's own layout; Fly resolves the project by name.
+      const to = await sendCommand(kind, { ...payload, path: undefined, target: 'fly' });
+      console.error(`[pi-desk] ${kind} ${id} for the Mac had no answer in ${MAC_CONFIRM_MS / 1000}s — sent to Fly as ${to}`);
+    } catch (e) {
+      console.error(`[pi-desk] ${kind} ${id} for the Mac had no answer, and sending it to Fly failed:`, e.message);
+    }
+  }, MAC_CONFIRM_MS);
+  t.unref?.();
 }
 
 /**
@@ -1228,15 +1254,12 @@ async function run(cmd) {
           body: JSON.stringify({ mirror_offset: at, mirror_at: now }),
         });
       }
-      await sb('desk_commands', {
-        method: 'POST', headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ id: randomUUID(), kind: 'resume_mirrored',
-                               payload: { target: to, claude_session_id: row.claude_session_id, repo: row.repo,
-                                          label: row.label, origin: row.origin || 'dispatched', from: MACHINE,
-                                          // Moved to the Mac to be looked at: shown there in a window.
-                                          ...((cmd.payload || {}).show ? { show: true } : {}),
-                                          ...(midTurn ? { prompt: MOVED_MARKER, moved: 'it was transferred there while working, so it can use the Mac', mid_turn: true } : {}) } }),
-      });
+      // sendCommand, so a Mac that does not answer has it taken back and sent to Fly (confirmMac).
+      await sendCommand('resume_mirrored', { target: to, claude_session_id: row.claude_session_id, repo: row.repo,
+                                             label: row.label, origin: row.origin || 'dispatched', from: MACHINE,
+                                             // Moved to the Mac to be looked at: shown there in a window.
+                                             ...((cmd.payload || {}).show ? { show: true } : {}),
+                                             ...(midTurn ? { prompt: MOVED_MARKER, moved: 'it was transferred there while working, so it can use the Mac', mid_turn: true } : {}) });
     } catch (e) {
       // Nothing was asked to pick it up, so it is left parked and resumable rather than marked as moved.
       await sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.transferred`, {

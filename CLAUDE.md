@@ -222,6 +222,11 @@ ones with nothing mirrored cannot move; they are named in the answer and reporte
 session Jared opened by hand or typed into at the Mac never moves (`route.js` `staysOnMachine`): it is
 work in front of him, and a closed lid or a Wi-Fi drop must not take it away.
 
+Every command pi-desk sends to the Mac (a hand-off, a transfer, a moved resume) must be claimed within
+20 s (`confirmMac`): the Mac's presence row takes 90 s to go stale, so a Mac that has just frozen still
+looks awake, and a command left for it waits until it comes back. One still pending is taken back
+(`status=eq.pending`) and sent to Fly, reported as an error.
+
 The machine that comes back must not keep a moved session (**fencing**): each reconcile tick closes a
 live process whose row is `transferred`, or whose conversation another worker holds resident, when the
 process started before that move — pi-desk kills the tmux session, the Mac closes the tab — and never
