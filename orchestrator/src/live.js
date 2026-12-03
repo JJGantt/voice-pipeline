@@ -61,7 +61,9 @@ export function startLive(machine, { url = process.env.OPS_LIVE_URL || 'https://
     return () => {};
   }
   const lastMissLog = new Map();
-  const body = JSON.stringify({ machine });
+  // `boot` (ms) lets the responder tell a machine that RESTARTED during a silence (booted after its last
+  // beat: a crash, a freeze or a forced reset) from one that slept or lost the network.
+  const body = JSON.stringify({ machine, boot: Math.round(Date.now() - os.uptime() * 1000) });
   const miss = (kind, detail) => {
     if (Date.now() - (lastMissLog.get(kind) || 0) < MISS_LOG_MS) return;
     lastMissLog.set(kind, Date.now());
