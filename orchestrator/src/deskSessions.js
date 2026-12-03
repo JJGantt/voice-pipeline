@@ -135,6 +135,22 @@ function placeholderLabel(tty, startedAt) {
 // Sessions already reported as moved away while this Mac was gone, so each is reported once.
 const fenced = new Set();
 
+// Conversations this Mac is handing over itself (commands.js transfer_session). Their row is marked
+// transferred BEFORE the tab is closed, so for a few seconds a tick sees a live process whose row says
+// it moved; adopting it would fence it and report a move this machine made on purpose as one made while
+// it was away. Held a little past the handover, until the process has surely exited.
+const handingOver = new Map();
+const HANDOVER_HOLD_MS = 30_000;
+export function beginHandover(claudeId) {
+  if (!claudeId) return () => {};
+  const n = (handingOver.get(claudeId) || 0) + 1;
+  handingOver.set(claudeId, n);
+  return () => setTimeout(() => {
+    const left = (handingOver.get(claudeId) || 1) - 1;
+    if (left > 0) handingOver.set(claudeId, left); else handingOver.delete(claudeId);
+  }, HANDOVER_HOLD_MS).unref?.();
+}
+
 /**
  * Close the tab of a session another machine has taken over (contract §5): it was moved while this
  * Mac was asleep or unreachable, and two processes on one conversation diverge. The row is not
@@ -149,6 +165,7 @@ async function fence(id, tty, where) {
 }
 
 async function adopt(s, rows, elsewhere) {
+  if (handingOver.has(s.claudeId)) return;   // this Mac is closing it itself, after moving it
   const tail = readTail(s.transcriptPath);
   const startedIso = new Date(s.startedAt).toISOString();
   // A conversation can have several rows (each resume or move writes one); the latest is the one it

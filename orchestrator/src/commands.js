@@ -36,7 +36,7 @@ import { awaitCodexOn, codexSessionOf, codexReady } from './codex.js';
 
 /** The conversation a row's process is in, read the way its agent records it. */
 const sessionFor = (row) => (!row?.pid ? null : row.agent === 'codex' ? codexSessionOf(row.pid) : sessionOf(row.pid));
-import { beginLaunch, endLaunch, tickSoon, onTurnEnd } from './deskSessions.js';
+import { beginLaunch, endLaunch, tickSoon, onTurnEnd, beginHandover } from './deskSessions.js';
 import { watchTable } from './realtime.js';
 import { isKnownRepo } from './repos.js';
 
@@ -351,9 +351,13 @@ async function run(cmd) {
     // Marking the row transferred is the claim, conditional on it still being resident: a second
     // transfer of the same row (or one racing an evacuation) finds it already moved and stops here,
     // instead of asking the destination for a second copy of a conversation that is already going.
-    const won = await patchDeskSessionIf(id, 'resident',
-      { status: 'transferred', ended: new Date().toISOString(), working: false });
-    if (!won.length) throw new Error(`${id} is not resident here (${row.status}), so it is not handed over again`);
+    const endHandover = beginHandover(row.claude_session_id);
+    let won;
+    try {
+      won = await patchDeskSessionIf(id, 'resident',
+        { status: 'transferred', ended: new Date().toISOString(), working: false });
+    } catch (e) { endHandover(); throw e; }
+    if (!won.length) { endHandover(); throw new Error(`${id} is not resident here (${row.status}), so it is not handed over again`); }
     try {
       if (row.tty) await closeTabForTty(row.tty);
       await new Promise((r) => setTimeout(r, 2000));   // let claude exit and flush its last records
@@ -373,7 +377,7 @@ async function run(cmd) {
       await patchDeskSessionIf(id, 'transferred', { status: 'evicted' })
         .catch((e2) => console.error(`[commands] parking ${id} after a failed transfer:`, e2.message));
       throw e;
-    }
+    } finally { endHandover(); }
     return `handed ${id} to ${{ pi: 'the Pi', fly: 'Fly', mac: 'the Mac' }[to]}`;
   }
 

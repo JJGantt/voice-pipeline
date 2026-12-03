@@ -564,6 +564,10 @@ let lastLiveKey = null;
 let startupSweep = true;
 // Sessions already reported as moved away while this machine was gone, so each is reported once.
 const fenced = new Set();
+// Sessions this machine is handing over itself (transfer_session below). Their row is marked transferred
+// before the session is evicted, so a tick in between would otherwise fence it and report this machine's
+// own move as one made while it was away.
+const handingOver = new Set();
 
 /**
  * Close the copy left here of a session another machine has taken over (contract §5): it was moved
@@ -602,6 +606,7 @@ async function reconcileSessions() {
     // a flaky network the read fails while the write a moment later succeeds, which wiped dispatch labels.
     const rows = await sb(`desk_sessions?id=eq.${encodeURIComponent(name)}&select=*`);
     const row = rows?.[0] || null;
+    if (handingOver.has(name)) continue;
     const where = movedTo(row, elsewhere, created);
     if (where) { await fence(name, where); continue; }
     // Which conversation the session is in, from its process's own record (orchestrator/src/
@@ -1273,13 +1278,17 @@ async function run(cmd) {
     // Marking the row transferred is the claim, conditional on it still being resident here: a second
     // transfer of the same row (or one racing an evacuation) finds it already moved and stops, instead
     // of asking the destination for a second copy of a conversation that is already running there.
-    const won = await sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.resident`, {
-      method: 'PATCH', headers: { Prefer: 'return=representation' },
-      body: JSON.stringify({ status: 'transferred', ended: new Date().toISOString(), working: false, move_after_turn: null }),
-    });
-    if (!won?.length) throw new Error(`${id} is not resident here (${row.status}), so it is not handed over again`);
+    handingOver.add(id);
+    let won;
     try {
-      await evict(id);
+      won = await sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.resident`, {
+        method: 'PATCH', headers: { Prefer: 'return=representation' },
+        body: JSON.stringify({ status: 'transferred', ended: new Date().toISOString(), working: false, move_after_turn: null }),
+      });
+    } catch (e) { handingOver.delete(id); throw e; }
+    if (!won?.length) { handingOver.delete(id); throw new Error(`${id} is not resident here (${row.status}), so it is not handed over again`); }
+    try {
+      try { await evict(id); } finally { handingOver.delete(id); }
       const at = await mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0);
       const now = new Date().toISOString();
       if (at != null) {

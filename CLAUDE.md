@@ -232,7 +232,11 @@ live process whose row is `transferred`, or whose conversation another worker ho
 process started before that move — pi-desk kills the tmux session, the Mac closes the tab — and never
 writes the row back to resident. A process started after the move is a deliberate resume (by hand at the
 Mac, or under the row's own name) and is left alone. The Mac's `adopt` applies the same test, so a tab
-left from before the move is not revived as a hand-opened session.
+left from before the move is not revived as a hand-opened session. A session the machine is handing over
+itself (`transfer_session`, a self-move included) is skipped by that test until its own close is done
+(`beginHandover` on the Mac, `handingOver` in pi-desk): its row is marked `transferred` before the
+process is closed, so a tick in that gap would otherwise fence it and report the machine's own move as
+one made while it was away.
 
 On the first tick after a consumer starts, a resident row whose process is gone and which was `working`
 did not end: it died with the machine. It is parked and resumed with `RESTARTED_MARKER`, and reported as
