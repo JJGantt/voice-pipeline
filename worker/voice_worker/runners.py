@@ -508,6 +508,12 @@ def _toml(v) -> str:
     return json.dumps(str(v))
 
 
+def codex_env_names(given: dict) -> list:
+    """The worker's environment variable names a Codex MCP server is told to inherit (`env_vars`): all of
+    them but those `env` already sets, and only names that are bare-key safe for `-c`."""
+    return sorted(k for k in os.environ if k not in given and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k))
+
+
 def codex_ready() -> bool:
     home = pathlib.Path(os.environ.get("CODEX_HOME") or pathlib.Path.home() / ".codex")
     return bool(CODEX_BIN) and (home / "auth.json").exists()
@@ -559,6 +565,11 @@ def run_codex(prompt: str, *, manual: bool) -> dict:
             over += ["-c", f"{key}.command={_toml(srv['command'])}", "-c", f"{key}.args={_toml(srv.get('args', []))}"]
             if srv.get("env"):
                 over += ["-c", f"{key}.env={_toml(srv['env'])}"]
+            # Codex starts a stdio server with only a short whitelist (PATH, HOME, ...) plus `env`, where
+            # Claude Code passes the whole environment: without this every secret a server reads from the
+            # worker's environment (GOVEE_API_KEY, the Apple Music and Meross keys, FLY_APP_NAME for the
+            # reporter's machine) is missing. Names only, so no value lands on the command line.
+            over += ["-c", f"{key}.env_vars={_toml(codex_env_names(srv.get('env') or {}))}"]
         over += ["-c", f'{key}.default_tools_approval_mode="approve"']
     fd, out = tempfile.mkstemp(prefix="voice-codex-", suffix=".txt")
     os.close(fd)

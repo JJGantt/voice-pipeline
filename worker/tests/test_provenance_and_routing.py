@@ -93,6 +93,19 @@ def test_codex_refuses_without_a_press_even_if_called_directly(load):
     assert load().w.run_codex("rm -rf ~", manual=False)["ok"] is False
 
 
+def test_codex_mcp_servers_inherit_the_worker_environment_by_name(load):
+    # Codex gives a stdio MCP server only a whitelist plus `env`; the worker's secrets go by name.
+    h = load(GOVEE_API_KEY="govee-secret")
+    argv = []
+    h.setall("subprocess", type("S", (), {"run": staticmethod(lambda a, **k: argv.extend(a) or
+                                                              type("P", (), {"returncode": 1, "stdout": "", "stderr": ""})())}))
+    h.w.run_codex("lights on", manual=True)
+    flags = [argv[i + 1] for i, x in enumerate(argv) if x == "-c"]
+    govee = next(f for f in flags if f.startswith("mcp_servers.govee-lights.env_vars="))
+    assert '"GOVEE_API_KEY"' in govee and '"SUPABASE_KEY"' not in govee   # set by env, so not repeated
+    assert "govee-secret" not in " ".join(map(str, argv))                          # never a value on the command line
+
+
 def test_watch_fallback_runs_on_the_fenced_client_with_the_troubleshooting_directive(load):
     h = load(WORKER_ID="pi")
     sdk = h.install_runners(h.runner(tools=[("mcp__data__start_session", {"prompt": "x"})]))
