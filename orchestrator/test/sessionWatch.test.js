@@ -100,3 +100,49 @@ test('a turn end gives up after its last wait and says so', async () => {
   assert.equal(tries, 3);
   assert.match(errors.join('\n'), /never reached the hub/);
 });
+
+// A RESUMED SESSION IS WATCHED FROM ITS LAUNCH (pi-desk startSession). Left to the next reconcile pass, its
+// prompt and first steps reached the hub only as one replayed burst, over a minute late.
+test('a session watched at launch reports its prompt as it is written', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { watchTranscript, syncSessionWatch, detach } = await import('../src/sessionWatch.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-'));
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, JSON.stringify(user('an earlier turn')) + '\n');
+  const seen = [];
+  const started = new Promise((resolve) => {
+    assert.equal(watchTranscript({ id: 'hub-launch', transcript_path: file }, () => {},
+      (id, at) => { seen.push(id); resolve(at); }, () => {}, () => {}, { launched: true }), true);
+  });
+  // A reconcile pass that read its rows before the launch lists nothing; the watch has to survive it.
+  syncSessionWatch([], () => {});
+  // A write in the same instant the watch is set up can land before FSEvents is listening; a session's
+  // own first write comes seconds after its launch.
+  await new Promise((r) => setTimeout(r, 150));
+  fs.appendFileSync(file, JSON.stringify(user('the words it was resumed with')) + '\n');
+  const at = await Promise.race([started, new Promise((r) => setTimeout(() => r('timeout'), 3000))]);
+  detach('hub-launch');
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.notEqual(at, 'timeout');
+  assert.deepEqual(seen, ['hub-launch']);
+});
+
+test('a watch not started at a launch is dropped by a sync that does not list it', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { watchTranscript, syncSessionWatch } = await import('../src/sessionWatch.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-'));
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, '');
+  let fired = false;
+  watchTranscript({ id: 'hub-plain', transcript_path: file }, () => {}, () => { fired = true; });
+  syncSessionWatch([], () => {});
+  await new Promise((r) => setTimeout(r, 150));
+  fs.appendFileSync(file, JSON.stringify(user('not watched any more')) + '\n');
+  await new Promise((r) => setTimeout(r, 500));
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(fired, false);
+});

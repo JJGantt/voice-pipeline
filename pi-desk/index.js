@@ -48,7 +48,7 @@ import { forwardMovedFollowUp } from './moved.js';
 import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
 import { setupCgroups, limitSession, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
-import { syncSessionWatch, reportTurnEnd, expectPrompt } from '../orchestrator/src/sessionWatch.js';
+import { syncSessionWatch, watchTranscript, reportTurnEnd, expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { relayFirstReply } from '../orchestrator/src/relay.js';
 
 // Shared with the Mac rather than reimplemented: both halves of a transfer must agree byte for
@@ -770,32 +770,7 @@ async function reconcileSessions() {
   // then does reaches the wall the instant it happens, without waiting for the next one.
   syncSessionWatch(
     residents.map((r) => ({ id: r.name, status: 'resident', transcript_path: r.tpath })),
-    (id, tail) => {
-      relayFirstReply(id, tail).catch((e) => console.error('[pi-desk] relay:', e.message));
-      // Returned: the watcher sends `done` only once the row holds the reply.
-      return sb(`desk_sessions?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH', headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({
-          working: false,
-          last_reply: tail.lastReply ? tail.lastReply.slice(0, TEXT_MAX) : null,
-          last_prompt: tail.lastPrompt ? tail.lastPrompt.slice(0, TEXT_MAX) : null,
-          reply_at: tail.replyAt || null,
-          active_at: tail.turnAt || new Date().toISOString(),
-          last_seen: new Date().toISOString(),
-        }),
-      }).catch((e) => console.error('[pi-desk] turn-end patch:', e.message))
-        // A turn that ended handing work to the background is told apart from one that finished by the
-        // process's own record, which Claude Code rewrites a moment after the reply lands.
-        .finally(() => setTimeout(reconcileSoon, 1500));
-    },
-    (id, at) => {
-      sb(`desk_sessions?id=eq.${encodeURIComponent(id)}`, {
-        method: 'PATCH', headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ working: true, active_at: at }),
-      }).catch((e) => console.error('[pi-desk] turn-start patch:', e.message));
-    },
-    (id, tail) => Promise.all([closeAfterTurn(id, tail), moveAfterTurn(id, tail)]),
-    mirrorAsWritten);
+    ...watchHooks());
 
   const kept = await reapIdleSessions(residents);
   lastResidentCount = kept.length;   // what the next heartbeat publishes to the hub's status strip
@@ -1132,6 +1107,9 @@ async function startSession({ name, prompt, resumeId = null, commandId = null, r
   // nothing to search for, and searching would be wrong: the file was written a moment ago by the
   // mirror, not by Claude starting up.
   if (knownClaudeId) {
+    // Watched from launch, not from the next reconcile pass: the words it was resumed with and every step
+    // after them reach the hub as they happen.
+    watchTranscript({ id: session, transcript_path: transcriptPath }, ...watchHooks(), { launched: true });
     return `tmux ${session} in ${dir} (resumed ${knownClaudeId.slice(0, 8)})${warning ? ' (stale checkout)' : ''} (trust: ${trust})`;
   }
 
@@ -1801,6 +1779,40 @@ async function reconcile() {
     } while (reconcileAgain);
   } finally { reconciling = false; }
 }
+// What the session watcher does with what it sees: the row written at a turn's start and end, the reply
+// relayed, a session that asked to close or move let go, and the transcript mirrored as it is written.
+// One set, for the reconcile pass and for a resume watched from its launch (startSession).
+function watchHooks() {
+  return [
+    (id, tail) => {
+      relayFirstReply(id, tail).catch((e) => console.error('[pi-desk] relay:', e.message));
+      // Returned: the watcher sends `done` only once the row holds the reply.
+      return sb(`desk_sessions?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({
+          working: false,
+          last_reply: tail.lastReply ? tail.lastReply.slice(0, TEXT_MAX) : null,
+          last_prompt: tail.lastPrompt ? tail.lastPrompt.slice(0, TEXT_MAX) : null,
+          reply_at: tail.replyAt || null,
+          active_at: tail.turnAt || new Date().toISOString(),
+          last_seen: new Date().toISOString(),
+        }),
+      }).catch((e) => console.error('[pi-desk] turn-end patch:', e.message))
+        // A turn that ended handing work to the background is told apart from one that finished by the
+        // process's own record, which Claude Code rewrites a moment after the reply lands.
+        .finally(() => setTimeout(reconcileSoon, 1500));
+    },
+    (id, at) => {
+      sb(`desk_sessions?id=eq.${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ working: true, active_at: at }),
+      }).catch((e) => console.error('[pi-desk] turn-start patch:', e.message));
+    },
+    (id, tail) => Promise.all([closeAfterTurn(id, tail), moveAfterTurn(id, tail)]),
+    mirrorAsWritten,
+  ];
+}
+
 // A pass now rather than at the next interval, so a session just bound to its transcript is watched from
 // launch, not up to PRESENCE_MS later, which is longer than the hub waits for its first frame (status-hub
 // `unconfirmedThread`). A pass already running read its rows before the bind, so one more follows it.

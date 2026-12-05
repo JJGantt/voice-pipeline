@@ -33,6 +33,8 @@ import { codexPrompt, codexCommentary, codexToolLine, codexTurnStart, codexTurnE
 // fs.watch fires several times for one append, so coalesce. Long enough to batch a write, far short
 // of anything a person notices.
 const DEBOUNCE_MS = 120;
+// How long a watch started at a session's launch survives syncs that do not list the session yet.
+export const LAUNCH_GRACE_MS = 60000;
 // The transcript also goes up to the mirror as it is written, so a session can be moved from its last
 // few seconds if its machine dies mid-turn. At most one upload per this window per session: the first
 // write after an upload arms it and later writes ride along, so a turn that writes continuously is still
@@ -542,7 +544,7 @@ function attach(st) {
   }
 }
 
-function detach(id) {
+export function detach(id) {
   const st = watched.get(id);
   if (!st) return;
   clearTimeout(st.timer);
@@ -554,8 +556,9 @@ function detach(id) {
 /**
  * Watch exactly the sessions that are running, and nothing else.
  *
- * Called from each host's reconcile tick, so a session opened between ticks starts being watched
- * within one tick — the delay is in NOTICING a session, never in what it then does.
+ * Called from each host's reconcile tick. A session that attaches late is not lost — its turn so far is
+ * read as prefix and the hub asks for a replay at the first frame — but everything before the attach then
+ * arrives at once, late, so a host watches a session it launches from the launch (`watchTranscript`).
  *
  * `onTurnEnd(id, tail)` and `onActivity(id, isoTimestamp)` are the host writing its own row: the Mac
  * and the Pi patch `desk_sessions` through different clients, and this module should not know which.
@@ -568,22 +571,38 @@ export function syncSessionWatch(rows, onTurnEnd, onActivity = () => {}, onRepor
   for (const r of rows || []) {
     if (r.status !== 'resident' || !r.transcript_path) continue;
     live.add(r.id);
-    const cur = watched.get(r.id);
-    if (cur && cur.path === r.transcript_path) continue;
-    // A session that has moved to a new conversation (`/clear`) is watched in its new transcript;
-    // staying on the old file would miss everything it does from here on.
-    if (cur) detach(r.id);
-    // Start at the CURRENT end of the file. Reading from zero would replay a whole conversation's
-    // tool calls onto the wall as though they were happening now.
-    let offset = 0;
-    try { offset = fs.statSync(r.transcript_path).size; }
-    catch (e) { if (e.code !== 'ENOENT') console.warn('[sessionWatch] stat of %s:', r.transcript_path, e.message); continue; }
-    const st = { id: r.id, path: r.transcript_path, offset, rest: '', watcher: null, timer: null, mirrorTimer: null,
-                 onTurnEnd, onActivity, onReported, onAppend,
-                 said: null, queue: [], chain: Promise.resolve(),
-                 turn: null, last: null, partial: true, attachOffset: offset };
-    watched.set(r.id, st);
-    attach(st);
+    watchTranscript(r, onTurnEnd, onActivity, onReported, onAppend);
   }
-  for (const id of [...watched.keys()]) if (!live.has(id)) detach(id);
+  // A watch started from a launch is left alone by a sync that does not list it YET: a pass that read
+  // its rows before the launch published the row would otherwise drop it, and the pass after would
+  // re-attach at the file's end, losing what happened in between.
+  const now = Date.now();
+  for (const [id, st] of [...watched]) if (!live.has(id) && !(st.launched && now - st.launched < LAUNCH_GRACE_MS)) detach(id);
+}
+
+/**
+ * Watch one session now, leaving every other watch alone. A host calls it the moment it launches a
+ * session whose transcript it already has (a resume): waiting for the next reconcile pass leaves
+ * everything the session does before then unreported, and it reaches the hub only as one replayed burst
+ * when the watch finally attaches. Answers whether the session is being watched.
+ */
+export function watchTranscript(r, onTurnEnd, onActivity = () => {}, onReported = () => {}, onAppend = () => {}, { launched = false } = {}) {
+  if (!r || !r.id || !r.transcript_path) return false;
+  const cur = watched.get(r.id);
+  if (cur && cur.path === r.transcript_path) return true;
+  // A session that has moved to a new conversation (`/clear`) is watched in its new transcript;
+  // staying on the old file would miss everything it does from here on.
+  if (cur) detach(r.id);
+  // Start at the CURRENT end of the file. Reading from zero would replay a whole conversation's
+  // tool calls onto the wall as though they were happening now.
+  let offset = 0;
+  try { offset = fs.statSync(r.transcript_path).size; }
+  catch (e) { if (e.code !== 'ENOENT') console.warn('[sessionWatch] stat of %s:', r.transcript_path, e.message); return false; }
+  const st = { id: r.id, path: r.transcript_path, offset, rest: '', watcher: null, timer: null, mirrorTimer: null,
+               onTurnEnd, onActivity, onReported, onAppend,
+               said: null, queue: [], chain: Promise.resolve(),
+               turn: null, last: null, partial: true, attachOffset: offset, launched: launched ? Date.now() : 0 };
+  watched.set(r.id, st);
+  attach(st);
+  return watched.has(r.id);
 }
