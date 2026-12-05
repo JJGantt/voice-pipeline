@@ -38,10 +38,11 @@ def transcribe_local(rec: dict) -> None:
     hdr = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
     url = f"{SUPABASE_URL}/rest/v1/voice_requests?id=eq.{rid}"
     try:
-        got = httpx.patch(url + "&status=eq.untranscribed", json={"status": "transcribing", "updated_at": now_iso()},
-                          headers={**hdr, "Content-Type": "application/json", "Prefer": "return=representation"},
-                          timeout=10).json()
-        if not got:
+        took = httpx.patch(url + "&status=eq.untranscribed", json={"status": "transcribing", "updated_at": now_iso()},
+                           headers={**hdr, "Content-Type": "application/json", "Prefer": "return=representation"},
+                           timeout=10)
+        took.raise_for_status()
+        if not took.json():
             return
         t0 = time.monotonic()
         with tempfile.TemporaryDirectory() as d:
@@ -78,11 +79,17 @@ def sweep_untranscribed() -> None:
         return
     try:
         since = (datetime.now(timezone.utc) - timedelta(seconds=UNTRANSCRIBED_MAX_S)).isoformat()
-        rows = httpx.get(f"{SUPABASE_URL}/rest/v1/voice_requests",
+        resp = httpx.get(f"{SUPABASE_URL}/rest/v1/voice_requests",
                          params={"status": "eq.untranscribed", "audio": "not.is.null", "created_at": f"gte.{since}",
                                  "select": "id,audio"},
-                         headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}, timeout=10).json()
-        for r in rows or []:
+                         headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}, timeout=10)
+        # An error answer (a PostgREST error object, a 522 page) is a failed sweep, never a list of rows:
+        # iterating an error object hands its keys to transcribe_local.
+        resp.raise_for_status()
+        rows = resp.json()
+        if not isinstance(rows, list):
+            raise ValueError(f"expected a list of rows, got {type(rows).__name__}: {str(rows)[:200]}")
+        for r in rows:
             threading.Thread(target=transcribe_local, args=(r,), daemon=True).start()
     except Exception as e:  # noqa: BLE001
         report_failure(f"untranscribed sweep failed: {e}", e)
