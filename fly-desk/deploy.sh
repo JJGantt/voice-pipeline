@@ -16,6 +16,6 @@ cp $GV/govee_mcp.py govee-mcp/
 cp $GM/gmail_mcp.py gmail-mcp/
 cp -R $VP/pi-desk host/pi-desk
 cp -R $VP/orchestrator/src host/orchestrator/src
-cp $VP/orchestrator/dispatched-session.txt host/orchestrator/
+cp $VP/orchestrator/*.txt host/orchestrator/   # every note orchestrator/src reads (dispatched, moved)
 flyctl deploy --now -a jared-desk-fly --build-arg CLAUDE_CODE_VERSION="$(npm view @anthropic-ai/claude-code version)" \
   --build-arg CODEX_VERSION="$(npm view @openai/codex version)" "$@"
