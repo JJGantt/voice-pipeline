@@ -38,6 +38,7 @@ import { awaitCodexOn, codexSessionOf, codexReady } from './codex.js';
 const sessionFor = (row) => (!row?.pid ? null : row.agent === 'codex' ? codexSessionOf(row.pid) : sessionOf(row.pid));
 import { beginLaunch, endLaunch, tickSoon, onTurnEnd, beginHandover } from './deskSessions.js';
 import { watchTable } from './realtime.js';
+import { checkMissed } from './missed.js';
 import { isKnownRepo } from './repos.js';
 
 // What a moved session is told when it resumes here, and the label that restarts its turn.
@@ -760,6 +761,7 @@ export function startCommands() {
   // to wait for the backstop has usually already expired — the point is to reach a terminal state
   // so the hub UI stops spinning, not to run it late.
   const loop = () => {
+    if (rt.isHealthy()) checkMissed(rt).catch((e) => console.warn(`[commands] missed-command check failed (will retry): ${e.message || e}`));
     drain();
     timer = setTimeout(loop, rt.isHealthy() ? 300000 : config.COMMAND_POLL_MS);
   };

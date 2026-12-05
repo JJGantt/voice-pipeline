@@ -197,6 +197,19 @@ export async function abandonedClaims(worker, olderThanIso) {
   return res.json();
 }
 
+/**
+ * Commands meant for this Mac that the dispatcher took back unclaimed since `sinceIso` (data-layer desk.ts
+ * `settle` cancels with "no answer from the Mac in Ns" and routes the work on).
+ */
+export async function missedCommands(sinceIso) {
+  const res = await fetch(
+    `${base()}/desk_commands?created=gt.${encodeURIComponent(sinceIso)}&detail=like.${encodeURIComponent('no answer from the Mac*')}`
+      + '&select=id,kind,created',
+    { headers: headers() });
+  if (!res.ok) throw new Error(`missedCommands ${res.status}: ${await res.text()}`);
+  return res.json();
+}
+
 /** Enqueue a command for the other machine — how a transfer asks the destination to resume. */
 export async function insertCommand(kind, payload) {
   const id = crypto.randomUUID();
