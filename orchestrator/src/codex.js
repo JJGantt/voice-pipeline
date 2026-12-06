@@ -72,7 +72,12 @@ function family(pid) {
   return out;
 }
 
-/** The rollout one of `pids` holds open, or null. */
+/**
+ * The rollout held open by the first of `pids` (in `family` order, so the session's own process before
+ * anything under it) that holds one, or null. Order matters: a session that runs `codex exec` (an image
+ * job, a sub-agent) has those children in its tree, each holding its OWN rollout, and taking whichever
+ * one lsof listed first rebinds the session to a child's conversation.
+ */
 function rolloutHeldBy(pids) {
   if (process.platform === 'linux') {
     for (const p of pids) {
@@ -90,8 +95,19 @@ function rolloutHeldBy(pids) {
   // lsof exits 1 when one of the pids has gone; what it printed for the rest is still the answer.
   try { out = execFileSync('lsof', ['-a', '-p', pids.join(','), '-Fn'], { encoding: 'utf8', timeout: 10000 }); }
   catch (e) { out = String(e.stdout || ''); }
-  const hit = out.split('\n').find((l) => l.startsWith('n') && isRollout(l.slice(1)));
-  return hit ? hit.slice(1) : null;
+  return firstHeldRollout(out, pids);
+}
+
+/** From `lsof -Fn` output, the rollout of the earliest of `pids` that holds one. Exported for tests. */
+export function firstHeldRollout(lsofOut, pids) {
+  const held = new Map();
+  let pid = null;
+  for (const l of String(lsofOut).split('\n')) {
+    if (l.startsWith('p')) pid = Number(l.slice(1));
+    else if (l.startsWith('n') && isRollout(l.slice(1)) && !held.has(pid)) held.set(pid, l.slice(1));
+  }
+  for (const p of pids) if (held.has(Number(p))) return held.get(Number(p));
+  return null;
 }
 
 /** The thread id and working directory a rollout records on its first line. */
