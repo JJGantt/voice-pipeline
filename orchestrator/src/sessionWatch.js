@@ -53,11 +53,13 @@ const watched = new Map();   // session id -> { id, path, offset, rest, watcher,
 // is the one place text is compared — once, at the source, against the exact string this process just
 // typed — and it is what lets the device that sent the words replace its own placeholder by id.
 //
-// Registered against the session, not the watcher: a resume with words launches a new row that is not
-// watched until the next tick, and the words are typed before that. For the same reason the claim is
-// made on the PREFIX read too (`loadPrefix`): a resumed session writes its first prompt before the
-// watcher attaches, so that prompt is only ever read as prefix, and a claim made only on the live read
-// leaves its sender's placeholder on screen under the whole turn. Claiming there is safe because an
+// Registered against the session, not the watcher: a resume with words registers them before its new
+// row exists, and the host watches the row only once it does (`watchTranscript`, after the row is
+// written, because the hub maps a row to its conversation on its first frame). For the same reason the
+// claim is made on the PREFIX read too (`loadPrefix`): a resumed session usually writes its first prompt
+// before the watcher attaches, so that prompt is read only as prefix, and a claim made only on the live
+// read leaves its sender's placeholder on screen under the whole turn. `turnStartBefore` finds the turn's
+// start in a Claude transcript and in a Codex rollout alike; a prefix read that finds none drops the prompt. Claiming there is safe because an
 // expectation exists only for words this process typed in the last few minutes.
 const expecting = new Map();   // session id -> [{ text, cmd, at }]
 const EXPECT_MS = 5 * 60 * 1000;
@@ -542,6 +544,12 @@ function attach(st) {
     if (e.code !== 'ENOENT') console.warn('[sessionWatch] watching %s:', st.path, e.message);
     watched.delete(st.id);
   }
+}
+
+/** The events of the turn a watched session is in, as this process numbered them (null when not watched). */
+export function turnEvents(id) {
+  const st = watched.get(id);
+  return st && st.turn ? st.turn.events.slice() : null;
 }
 
 export function detach(id) {

@@ -26,7 +26,7 @@ import { sweepStashedPrompts } from './handoff.js';
 import { liveClaudeSessions } from './discover.js';
 import { mirrorUp, mirrorReset } from './mirror.js';
 import { readTail, turnBoundary, TEXT_MAX } from './transcripts.js';
-import { syncSessionWatch, reportTurnEnd } from './sessionWatch.js';
+import { syncSessionWatch, watchTranscript, reportTurnEnd } from './sessionWatch.js';
 import { relayFirstReply } from './relay.js';
 import { dueMove } from './movednote.js';
 import { reapIdle } from './idle.js';
@@ -561,7 +561,17 @@ async function tick() {
 
   // Watch what is running. The tick's job here is only to NOTICE a session — everything the session
   // then does reaches the wall the instant it happens, without waiting for the next one.
-  syncSessionWatch(residents,
+  syncSessionWatch(residents, ...watchHooks());
+  startupTick = false;
+}
+
+/**
+ * What the transcript watcher calls on this host (sessionWatch.js `syncSessionWatch`): the turn end, the
+ * turn start, the post-turn close and move, and the mirror upload. One list, so a watch started at a
+ * launch behaves exactly like one the tick starts.
+ */
+function watchHooks() {
+  return [
     (id, tail) => {
       relay(id, tail);
       // Returned: the watcher sends `done` only once the row holds the reply.
@@ -582,8 +592,15 @@ async function tick() {
         .catch((e) => console.error('[desk-sessions] turn-start patch:', e.message));
     },
     (id, tail) => Promise.all([closeAfterTurn(id, tail), moveAfterTurn(id, tail)]),
-    mirrorAsWritten);
-  startupTick = false;
+    mirrorAsWritten];
+}
+
+/**
+ * Watch a session this host has just launched with a transcript it already has (a resume), from the
+ * launch. Left to the next tick, the words it was resumed with are written before the watch attaches.
+ */
+export function watchLaunched(row) {
+  return watchTranscript(row, ...watchHooks(), { launched: true });
 }
 
 /**

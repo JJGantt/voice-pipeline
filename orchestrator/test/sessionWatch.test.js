@@ -146,3 +146,45 @@ test('a watch not started at a launch is dropped by a sync that does not list it
   fs.rmSync(dir, { recursive: true, force: true });
   assert.equal(fired, false);
 });
+
+// A CODEX SESSION ATTACHED TO MID-TURN. A resume writes `task_started` and the words it was resumed with
+// before the watch attaches, so they are read as the turn's prefix; a prefix read that could not find a
+// rollout's turn start reported the rest of the turn with no prompt, and the sender's placeholder stayed.
+const rollout = {
+  start: (turn) => ({ timestamp: '2026-12-06T04:42:20.530Z', type: 'event_msg', payload: { type: 'task_started', turn_id: turn } }),
+  said: (text) => ({ timestamp: '2026-12-06T04:42:20.855Z', type: 'event_msg',
+                     payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text }] } } }),
+  tool: (cmd) => ({ timestamp: '2026-12-06T04:42:39.712Z', type: 'response_item',
+                    payload: { type: 'custom_tool_call', name: 'exec', input: cmd } }),
+};
+
+test('a Codex prompt written before the watch attached is reported with its sender\'s id', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { watchTranscript, turnEvents, detach } = await import('../src/sessionWatch.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-'));
+  const file = path.join(dir, 'rollout.jsonl');
+  const lines = (...ds) => ds.map((d) => JSON.stringify(d) + '\n').join('');
+  fs.writeFileSync(file, lines(rollout.start('t-old'), rollout.said('an earlier turn'),
+                               { type: 'event_msg', payload: { type: 'task_complete', last_agent_message: 'done' } },
+                               rollout.start('t-resumed'), rollout.said('why the mismatch?')));
+  expectPrompt('hub-codex', 'why the mismatch?', 'msg-codex');
+  assert.equal(watchTranscript({ id: 'hub-codex', transcript_path: file }, () => {}), true);
+  await new Promise((r) => setTimeout(r, 150));
+  fs.appendFileSync(file, lines(rollout.tool('ssh pi hostname')));
+  let events = null;
+  for (let i = 0; i < 30 && !(events && events.length >= 2); i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    events = turnEvents('hub-codex');
+  }
+  detach('hub-codex');
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.ok(events, 'the watch saw the new record');
+  assert.equal(events[0].state, 'said');
+  assert.equal(events[0].text, 'why the mismatch?');
+  assert.equal(events[0].cmd, 'msg-codex');
+  assert.equal(events[0].turn, 't-resumed');
+  assert.equal(events[1].state, 'tool');
+  assert.equal(events[1].n, 2);
+});

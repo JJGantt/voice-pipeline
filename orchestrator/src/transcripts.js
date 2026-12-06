@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 // A Codex session's transcript is its rollout, read by codex.js; readTail hands it over.
-import { isRollout, readCodexTail } from './codex.js';
+import { isRollout, readCodexTail, codexTurnStart } from './codex.js';
 
 const PROJECTS = process.env.CLAUDE_PROJECTS_DIR || path.join(os.homedir(), '.claude', 'projects');
 
@@ -237,9 +237,15 @@ export function turnStartBefore(transcriptPath, end, { chunk = 1024 * 1024, maxB
         const lo = Math.max(nl, first) + 1;
         const line = data.subarray(lo, hi);
         hi = lo;
-        if (!line.includes('"type":"user"')) continue;
+        // A Codex rollout opens a turn with `task_started`, which carries no words: the prompt is a later
+        // record of the same turn, so a reader stepping forward from here (sessionWatch `loadPrefix`)
+        // reads it, and a turn attached to late keeps its prompt.
+        const codex = line.includes('"task_started"');
+        if (!codex && !line.includes('"type":"user"')) continue;
         let d;
         try { d = JSON.parse(line.toString('utf8')); } catch { continue; }
+        const key = codex ? codexTurnStart(d) : null;
+        if (key !== null) return { prompt: null, offset: pos + lo, key, at: d.timestamp || null };
         const start = d.type === 'user' ? turnStart(d) : null;
         // Injected context is passed over, as readTail passes over it going forwards: the prompt
         // before it is the one that stands.

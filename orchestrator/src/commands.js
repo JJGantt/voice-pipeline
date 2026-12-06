@@ -36,7 +36,7 @@ import { awaitCodexOn, codexSessionOf, codexReady } from './codex.js';
 
 /** The conversation a row's process is in, read the way its agent records it. */
 const sessionFor = (row) => (!row?.pid ? null : row.agent === 'codex' ? codexSessionOf(row.pid) : sessionOf(row.pid));
-import { beginLaunch, endLaunch, tickSoon, onTurnEnd, beginHandover } from './deskSessions.js';
+import { beginLaunch, endLaunch, tickSoon, onTurnEnd, beginHandover, watchLaunched } from './deskSessions.js';
 import { watchTable } from './realtime.js';
 import { checkMissed } from './missed.js';
 import { isKnownRepo } from './repos.js';
@@ -330,6 +330,10 @@ async function run(cmd) {
         touched_at: p.show ? row.touched_at || null : null,
         active_at: new Date().toISOString(),
       });
+      // Watched from the launch, not from the next tick, as the Pi does (pi-desk startSession). Only once
+      // the row exists: the hub maps a row to its conversation on the row's first frame. What the session
+      // wrote before this (its prompt, usually) is read as the turn's prefix, with the sender's id.
+      watchLaunched({ id: sessionId, transcript_path: row.transcript_path });
       return `resumed ${id} here (${how})`;
     } finally { endLaunch(); }
   }
@@ -421,6 +425,7 @@ async function run(cmd) {
         remote_inputs: prompt ? [fingerprint(prompt)] : [],
         active_at: new Date().toISOString(),
       });
+      watchLaunched({ id: sessionId, transcript_path: file });   // as resume_session above
       return `resumed ${claudeId.slice(0, 8)} here (${how})`;
     } finally { endLaunch(); }
   }
