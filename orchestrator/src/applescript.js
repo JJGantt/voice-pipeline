@@ -456,7 +456,13 @@ export async function openFreshTab(cwd, name, prompt, sessionId = null, resumeId
   // `--remote-control` already auto-generates a unique name, so only the named path needs a suffix.
   const rcName = name ? `${name}-${Date.now().toString(36)}` : '';
   const rc = rcName ? ` --remote-control ${shQuote(rcName)}` : ' --remote-control';
-  const pf = prompt ? promptFile(prompt) : null;
+  // A fresh session with a prompt is a dispatch, and has to know it IS the session the request was
+  // for: "start a session in X and have it..." left in the words otherwise reads as an order to dispatch
+  // it again. The note rides on that first message, so it speaks about that request alone; a system
+  // prompt holds for every turn and reads as a ban on any session he asks for later. transcripts.js
+  // cuts it from every surface. pi-desk's launchers append the same file.
+  const firstMessage = prompt && !resumeId ? `${prompt}\n\n${DISPATCHED}` : prompt;
+  const pf = firstMessage ? promptFile(firstMessage) : null;
   const first = pf ? ` "$(cat ${shQuote(pf)}; rm -f ${shQuote(pf)})"` : '';
   // The session's own id, exported for the command so the data MCP — a child of claude, which
   // inherits this environment — can attribute a published report to the session that wrote it.
@@ -465,14 +471,9 @@ export async function openFreshTab(cwd, name, prompt, sessionId = null, resumeId
   // so a handed-over session is reachable and identifiable exactly like any other.
   const resume = resumeId ? ` --resume ${shQuote(resumeId)}` : '';
   const model = ` --model ${shQuote(config.DESK_MODEL)}`;
-  // A fresh session with a prompt is a dispatch, and has to know it IS the session the request was
-  // for — otherwise "start a session in X and have it..." left in the words reads as an instruction to
-  // it, and it dispatches the same request a second time. A system prompt, not text in the prompt,
-  // so every surface still shows only the user's words. pi-desk/launch.sh reads the same file.
-  // `note` is anything else the session must know before its first turn — a session moved here from
-  // the Pi mid-turn is told why and what was cut off (commands.js resume_mirrored).
-  const sysText = [(pf && !resumeId) ? DISPATCHED : '', note || ''].filter(Boolean).join('\n\n');
-  const sys = sysText ? ` --append-system-prompt ${shQuote(sysText)}` : '';
+  // `note` is anything the session must know before its first turn — a session moved here from the Pi
+  // mid-turn is told why and what was cut off (commands.js resume_mirrored).
+  const sys = note ? ` --append-system-prompt ${shQuote(note)}` : '';
   // The tmux session ends when claude does, and a Terminal window's shell exits after it, so nothing is
   // left behind however the session ends.
   const cmd = `cd ${shQuote(cwd)}; ${env}${shQuote(bin)}${model}${resume}${rc}${sys}${first}`;

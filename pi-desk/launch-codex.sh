@@ -49,7 +49,8 @@ PROMPT=""
 if [ -n "$PROMPT_FILE" ] && [ -s "$PROMPT_FILE" ]; then
   PROMPT="$(cat "$PROMPT_FILE")"
   rm -f "$PROMPT_FILE"
-  [ -z "$RESUME_ID" ] && SYS_TEXT="$(cat "$HERE/../orchestrator/dispatched-session.txt")"${SYS_TEXT:+$'\n\n'"$SYS_TEXT"}
+  # The dispatch note rides on the first message, as in launch.sh.
+  [ -z "$RESUME_ID" ] && PROMPT="$PROMPT"$'\n\n'"$(cat "$HERE/../orchestrator/dispatched-session.txt")"
 fi
 DEV="$(printf '%s' "$SYS_TEXT" | node -e 'process.stdout.write(JSON.stringify(require("fs").readFileSync(0,"utf8")))')"
 

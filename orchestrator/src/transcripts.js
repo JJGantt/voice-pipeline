@@ -119,15 +119,16 @@ function isExit(text) {
  */
 export function resolvePrompt(text) {
   const body = unstash(text);
-  return body ? { prompt: dropSpeakNote(unwrapPastes(body)), stashed: true }
-              : { prompt: dropSpeakNote(unwrapPastes(text)) || null };
+  return body ? { prompt: dropModelNotes(unwrapPastes(body)), stashed: true }
+              : { prompt: dropModelNotes(unwrapPastes(text)) || null };
 }
 
-// The watch's speak mode appends an instruction for the model (status-hub server.js SPEAK_NOTE) in a
-// <speak-mode> tag. It is not the user's words, so it is cut wherever the prompt is shown or matched.
-const SPEAK_NOTE = /\s*<speak-mode>[\s\S]*?<\/speak-mode>/g;
-export function dropSpeakNote(text) {
-  return String(text || '').replace(SPEAK_NOTE, '').trim();
+// Notes for the model that ride on a prompt, each in its own tag: the watch's speak mode (status-hub
+// routes/sessions.js SPEAK_NOTE) and a dispatched session's first message (dispatched-session.txt). They
+// are not the user's words, so they are cut wherever the prompt is shown or matched.
+const MODEL_NOTES = /\s*<(speak-mode|dispatch-note)>[\s\S]*?<\/\1>/g;
+export function dropModelNotes(text) {
+  return String(text || '').replace(MODEL_NOTES, '').trim();
 }
 
 // A PASTE IS STILL THE USER'S WORDS, NOT MARKUP.
