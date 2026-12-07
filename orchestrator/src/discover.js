@@ -107,13 +107,20 @@ export function backgroundAgents(transcriptPath, sinceMs) {
   return out.sort((a, b) => a.at - b.at).map((a) => a.label);
 }
 
-/** The command a Bash-tool shell runs: Claude Code wraps it as `… && eval '<command>' < /dev/null && …`. */
+/**
+ * The command a Bash-tool shell runs: Claude Code wraps it as `… && eval '<command>' < /dev/null && pwd -P
+ * >| …`, and leaves out the `< /dev/null` when the command reads its own stdin (a heredoc). macOS `ps`
+ * prints a newline in the arguments as `\012`, so a multi-line command is decoded back to its own text,
+ * which is what its Bash call recorded and what describe() looks it up by.
+ */
 export function shellCommand(args) {
   const i = args.indexOf(" eval '");
   if (i < 0) return null;
-  const end = args.lastIndexOf("' < /dev/null");
+  let end = args.lastIndexOf("' < /dev/null");
+  if (end <= i) end = args.lastIndexOf("' && pwd -P");
   if (end <= i) return null;
-  return args.slice(i + 7, end).replace(/'"'"'/g, "'").replace(/'\\''/g, "'");
+  return args.slice(i + 7, end).replace(/'"'"'/g, "'").replace(/'\\''/g, "'")
+    .replace(/\\([0-3][0-7]{2})/g, (_, o) => String.fromCharCode(parseInt(o, 8)));
 }
 
 /** The commands of the Bash-tool shells running under process `pid`, from the process table. */

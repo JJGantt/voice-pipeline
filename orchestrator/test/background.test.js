@@ -56,5 +56,8 @@ test('shellCommand reads the command out of the wrapper Claude Code runs it in',
   const wrap = (c) => `/bin/zsh -c source /x.sh 2>/dev/null || true && eval '${c}' < /dev/null && pwd -P >| /tmp/claude-ab-cwd`;
   assert.equal(shellCommand(wrap('fly deploy -a hub')), 'fly deploy -a hub');
   assert.equal(shellCommand(wrap(`grep -q '"'"'a b'"'"' f`)), "grep -q 'a b' f");
+  // A command reading its own stdin is wrapped without `< /dev/null`, and ps prints its newlines as \\012.
+  const heredoc = `/bin/zsh -c source /x.sh && eval 'python3 - <<'"'"'EOF'"'"'\\012print(1)\\012EOF' && pwd -P >| /tmp/claude-ab-cwd`;
+  assert.equal(shellCommand(heredoc), "python3 - <<'EOF'\nprint(1)\nEOF");
   assert.equal(shellCommand('node /x/mcp.js'), null);
 });
