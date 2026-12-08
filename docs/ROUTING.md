@@ -236,7 +236,12 @@ words. There is no canned "didn't understand" line; offered one, the model used 
 `DELIBERATE_DIRECTIVE` also makes the model the user's **orchestrator**: described work that needs a
 real machine (code, debugging, deploys, a project, the signed-in browser) becomes a `start_session`
 whether or not the word "session" is said, and a reply that plainly answers a session's message in the
-thread goes back to that session through `follow_up`. When it is unclear which of the two is meant, the
+thread goes back to that session through `follow_up`. Any other new work goes to a NEW session, even on a
+topic an older session handled: an existing session is sent to only when the user names it for this, or
+when it is working right now on exactly that thing. A parked or idle session is never resumed for new work,
+because waking it re-reads its whole context; what the new session needs from it is read with
+`read_session` and put in the new session's prompt (claude-config `shared/CLAUDE.md` § Reaching another
+session). When it is unclear which of the two is meant, the
 model starts a new session rather than asking: the user gives a command and looks away, so a
 clarifying question usually goes unseen. For that, `_line` names a session's reply in the
 replayed thread as `Session "<label>" (<id>)` (from `voice_messages.session_id` / `session_label`)
