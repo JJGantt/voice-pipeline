@@ -23,6 +23,17 @@ import { typeable } from './handoff.js';
 import { claudeBinFor, claudeBinForSession } from './incident.js';
 import { tmuxNameForTty, runInTmux, sendToTmux, closeTmux, killTmux, keysTmux, screenTmux } from './tmux.js';
 
+// Every loop over Terminal's windows reads each window's tabs through this, inside the loop over `w`,
+// and then walks `ts`. Terminal can list a window that no longer answers (class `item`, no properties,
+// no tabs): reading `tabs of` it fails with -10000 "AppleEvent handler failed", and without the `try`
+// that one dead entry fails the whole script, so no tab in any window can be found, typed into or
+// closed. Such a window has no tabs to find, so it is read as having none.
+const TABS_OF_W = `try
+           set ts to tabs of w
+         on error
+           set ts to {}
+         end try`;
+
 const execFileP = promisify(execFile);
 
 function osascript(script) {
@@ -101,7 +112,8 @@ export async function enumerateTtys() {
     `tell application "Terminal"
        set ttys to ""
        repeat with w in windows
-         repeat with t in tabs of w
+         ${TABS_OF_W}
+         repeat with t in ts
            set ttys to ttys & (tty of t) & linefeed
          end repeat
        end repeat
@@ -152,7 +164,8 @@ export async function closeTabForTty(tty) {
   await osascript(
     `tell application "Terminal"
        repeat with w in windows
-         repeat with t in tabs of w
+         ${TABS_OF_W}
+         repeat with t in ts
            if (tty of t) is "${tty}" then do script "/exit" in t
          end repeat
        end repeat
@@ -169,7 +182,8 @@ export async function closeTabForTty(tty) {
   await osascript(
     `tell application "Terminal"
        repeat with w in windows
-         if (count of tabs of w) is 1 and (tty of item 1 of tabs of w) is "${tty}" then close w
+         ${TABS_OF_W}
+         if (count of ts) is 1 and (tty of item 1 of ts) is "${tty}" then close w
        end repeat
      end tell`
   ).catch((e) => console.error('[applescript] closing the window of %s failed:', tty, e.message));
@@ -203,7 +217,8 @@ export async function closeHuskForTty(tty) {
   const out = await osascript(
     `tell application "Terminal"
        repeat with w in windows
-         if (count of tabs of w) is 1 and (tty of item 1 of tabs of w) is "${tty}" then
+         ${TABS_OF_W}
+         if (count of ts) is 1 and (tty of item 1 of ts) is "${tty}" then
            close w
            return "closed"
          end if
@@ -248,7 +263,8 @@ export async function sendToTty(tty, text) {
   await osascript(`tell application "Terminal"
       set found to false
       repeat with w in windows
-        repeat with t in tabs of w
+        ${TABS_OF_W}
+        repeat with t in ts
           if tty of t is "${tty}" then
             do script (${ESC}) & "[200~${escaped}" & (${ESC}) & "[201~" in t
             set found to true
@@ -271,7 +287,8 @@ export async function interruptTty(tty, { clear = false } = {}) {
   if (headless) { await keysTmux(headless, clear ? 'C-c' : 'Escape'); return; }
   await osascript(`tell application "Terminal"
       repeat with w in windows
-        repeat with t in tabs of w
+        ${TABS_OF_W}
+        repeat with t in ts
           if tty of t is "${tty}" then
             do script (character id 3) in t
             return "sent"
@@ -288,7 +305,8 @@ export async function screenOfTty(tty) {
   if (headless) return screenTmux(headless);
   return osascript(`tell application "Terminal"
       repeat with w in windows
-        repeat with t in tabs of w
+        ${TABS_OF_W}
+        repeat with t in ts
           if tty of t is "${tty}" then return contents of t
         end repeat
       end repeat
@@ -366,7 +384,8 @@ async function runInNewTerminal(shellCmd) {
       tell application "System Events" to if not (frontmost of process "Terminal") then error "Terminal never came to the front"
       set was to {}
       tell application "Terminal" to repeat with w in windows
-        repeat with x in tabs of w
+        ${TABS_OF_W}
+        repeat with x in ts
           set y to tty of x
           if y is not missing value then set end of was to y as text
         end repeat
@@ -498,7 +517,8 @@ function launch(sessionId, cmd, show) {
 export async function focusTty(tty) {
   const out = await osascript(`tell application "Terminal"
       repeat with w in windows
-        repeat with t in tabs of w
+        ${TABS_OF_W}
+        repeat with t in ts
           if tty of t is "${tty}" then
             set selected of t to true
             set index of w to 1
@@ -541,8 +561,9 @@ export async function closeShellWindow(tty) {
   const out = await osascript(
     `tell application "Terminal"
        repeat with w in windows
-         if (count of tabs of w) is 1 and (tty of item 1 of tabs of w) is "${tty}" then
-           if busy of item 1 of tabs of w then return "busy"
+         ${TABS_OF_W}
+         if (count of ts) is 1 and (tty of item 1 of ts) is "${tty}" then
+           if busy of item 1 of ts then return "busy"
            close w
            return "closed"
          end if
