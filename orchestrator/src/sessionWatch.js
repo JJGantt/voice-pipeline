@@ -24,6 +24,7 @@
 // Shared by both hosts. The Mac's deskSessions.js and the Pi's pi-desk each call syncSessionWatch
 // with whatever they currently believe is running, and hand in their own way of writing the row.
 import fs from 'node:fs';
+import nodePath from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { config } from './config.js';
@@ -42,6 +43,8 @@ export const LAUNCH_GRACE_MS = 60000;
 const MIRROR_EVERY_MS = 3000;
 
 const watched = new Map();   // session id -> { id, path, offset, rest, watcher, timer, onTurnEnd }
+// Sessions whose transcript does not exist yet: session id -> { path, watcher on its directory }.
+const awaiting = new Map();
 
 // EVERY PROMPT FRAME CARRIES AN IDENTITY, so nothing downstream has to recognise one by its text.
 //
@@ -552,7 +555,45 @@ export function turnEvents(id) {
   return st && st.turn ? st.turn.events.slice() : null;
 }
 
+function stopAwaiting(id) {
+  const a = awaiting.get(id);
+  if (!a) return;
+  try { a.watcher.close(); } catch { /* already gone */ }
+  awaiting.delete(id);
+}
+
+// A session is bound to its transcript as soon as claude writes its process record, which can be several
+// seconds before claude creates the transcript itself (its first prompt), longer on a loaded machine. Left to
+// the next sync, everything the session did until then reached the hub as one burst up to a tick late, after
+// the hub had judged its thread empty (status-hub `unconfirmedThread`). So the transcript's directory is
+// watched until the file appears, and the session is watched from that moment.
+function awaitTranscript(r, args) {
+  const cur = awaiting.get(r.id);
+  if (cur && cur.path === r.transcript_path) return;
+  stopAwaiting(r.id);
+  const dir = nodePath.dirname(r.transcript_path);
+  const base = nodePath.basename(r.transcript_path);
+  let watcher;
+  const appeared = () => {
+    if (awaiting.get(r.id)?.watcher !== watcher || !fs.existsSync(r.transcript_path)) return;
+    stopAwaiting(r.id);
+    watchTranscript(r, ...args);
+  };
+  try {
+    watcher = fs.watch(dir, (_event, name) => { if (!name || String(name) === base) appeared(); });
+  } catch (e) {
+    // No directory yet either (a project claude has never run in). The next sync retries.
+    if (e.code !== 'ENOENT') console.warn('[sessionWatch] watching %s for %s:', dir, base, e.message);
+    return;
+  }
+  watcher.on('error', (e) => { console.warn('[sessionWatch] waiting for %s failed (the next sync retries):', r.transcript_path, e.message); stopAwaiting(r.id); });
+  awaiting.set(r.id, { path: r.transcript_path, watcher });
+  // Created between the stat that missed it and the watch starting.
+  appeared();
+}
+
 export function detach(id) {
+  stopAwaiting(id);
   const st = watched.get(id);
   if (!st) return;
   clearTimeout(st.timer);
@@ -586,6 +627,7 @@ export function syncSessionWatch(rows, onTurnEnd, onActivity = () => {}, onRepor
   // re-attach at the file's end, losing what happened in between.
   const now = Date.now();
   for (const [id, st] of [...watched]) if (!live.has(id) && !(st.launched && now - st.launched < LAUNCH_GRACE_MS)) detach(id);
+  for (const id of [...awaiting.keys()]) if (!live.has(id) && !watched.has(id)) stopAwaiting(id);
 }
 
 /**
@@ -596,6 +638,7 @@ export function syncSessionWatch(rows, onTurnEnd, onActivity = () => {}, onRepor
  */
 export function watchTranscript(r, onTurnEnd, onActivity = () => {}, onReported = () => {}, onAppend = () => {}, { launched = false } = {}) {
   if (!r || !r.id || !r.transcript_path) return false;
+  const args = [onTurnEnd, onActivity, onReported, onAppend, { launched }];
   const cur = watched.get(r.id);
   if (cur && cur.path === r.transcript_path) return true;
   // A session that has moved to a new conversation (`/clear`) is watched in its new transcript;
@@ -605,7 +648,12 @@ export function watchTranscript(r, onTurnEnd, onActivity = () => {}, onReported 
   // tool calls onto the wall as though they were happening now.
   let offset = 0;
   try { offset = fs.statSync(r.transcript_path).size; }
-  catch (e) { if (e.code !== 'ENOENT') console.warn('[sessionWatch] stat of %s:', r.transcript_path, e.message); return false; }
+  catch (e) {
+    if (e.code === 'ENOENT') awaitTranscript(r, args);
+    else console.warn('[sessionWatch] stat of %s:', r.transcript_path, e.message);
+    return false;
+  }
+  stopAwaiting(r.id);
   const st = { id: r.id, path: r.transcript_path, offset, rest: '', watcher: null, timer: null, mirrorTimer: null,
                onTurnEnd, onActivity, onReported, onAppend,
                said: null, queue: [], chain: Promise.resolve(),

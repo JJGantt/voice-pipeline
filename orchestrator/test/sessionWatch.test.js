@@ -129,6 +129,50 @@ test('a session watched at launch reports its prompt as it is written', async ()
   assert.deepEqual(seen, ['hub-launch']);
 });
 
+// A NEW SESSION IS BOUND BEFORE ITS TRANSCRIPT EXISTS. claude writes its process record seconds before it
+// creates the transcript; a watch that gave up on the missing file attached only at the next sync, so the
+// session's first turn reached the hub as one burst after the hub had reported its thread empty.
+test('a session bound before its transcript exists is watched from the moment the file appears', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { syncSessionWatch, detach } = await import('../src/sessionWatch.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-'));
+  const file = path.join(dir, 'new.jsonl');
+  const seen = [];
+  const started = new Promise((resolve) => {
+    syncSessionWatch([{ id: 'hub-new', status: 'resident', transcript_path: file }], () => {},
+      (id, at) => { seen.push(id); resolve(at); });
+  });
+  await new Promise((r) => setTimeout(r, 150));
+  fs.writeFileSync(file, JSON.stringify(user('its first prompt')) + '\n');
+  await new Promise((r) => setTimeout(r, 150));
+  fs.appendFileSync(file, JSON.stringify(user('and what follows')) + '\n');
+  const at = await Promise.race([started, new Promise((r) => setTimeout(() => r('timeout'), 3000))]);
+  detach('hub-new');
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.notEqual(at, 'timeout');
+  assert.equal(seen[0], 'hub-new');
+});
+
+test('a session that ends before its transcript appears is no longer waited for', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { syncSessionWatch, turnEvents } = await import('../src/sessionWatch.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sw-'));
+  const file = path.join(dir, 'gone.jsonl');
+  let fired = false;
+  syncSessionWatch([{ id: 'hub-gone', status: 'resident', transcript_path: file }], () => {}, () => { fired = true; });
+  syncSessionWatch([], () => {});
+  fs.writeFileSync(file, JSON.stringify(user('never watched')) + '\n');
+  fs.appendFileSync(file, JSON.stringify(user('still not')) + '\n');
+  await new Promise((r) => setTimeout(r, 500));
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert.equal(fired, false);
+  assert.equal(turnEvents('hub-gone'), null);
+});
+
 test('a watch not started at a launch is dropped by a sync that does not list it', async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
