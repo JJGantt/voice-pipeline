@@ -9,6 +9,6 @@ rm -rf data-layer mcp-voice govee-mcp worker.py endpointing.py   # data-layer, m
 pick() { for d in "$@"; do [ -d "$d/.git" ] && { echo "$d"; return; }; done; echo "no checkout among: $*" >&2; exit 1; }
 GV=$(pick ~/repos/govee-mcp ~/mcp-govee)
 mkdir -p govee-mcp
-cp $GV/sync_devices.py govee-mcp/
+cp $GV/sync_devices.py $GV/sbauth.py govee-mcp/
 cp ../shared/endpointing.py endpointing.py   # one copy of the endpointing both mics share; edit it in shared/
 echo "assembled — now: flyctl deploy --now -a jared-voice"

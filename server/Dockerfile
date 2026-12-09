@@ -20,7 +20,7 @@ RUN python3 -c "import openwakeword.utils as u; u.download_models()"
 RUN python3 -c "from speechbrain.inference.speaker import EncoderClassifier as E; E.from_hparams(source='speechbrain/spkrec-ecapa-voxceleb', savedir='/app/.ecapa')"
 
 # the Govee inventory sync job (devices → Supabase govee_devices)
-COPY govee-mcp/sync_devices.py /app/govee-mcp/sync_devices.py
+COPY govee-mcp/sync_devices.py govee-mcp/sbauth.py /app/govee-mcp/
 
 # app code
 WORKDIR /app
