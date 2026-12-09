@@ -455,7 +455,9 @@ they confirm it is one contract, in `orchestrator/src/handoff.js`:
   input as `<pasted_content>`, and a session still answers it as the user's request (a long dictation
   pasted at the keyboard arrives that way). `transcripts.js` strips the tags so every surface shows only
   the user's words. A running session's tty is raw, so nothing is cut (20,000 characters arrived intact on the
-  Mac), and tmux has no limit. Older messages were stashed in `~/.claude-desk-prompts/` behind
+  Mac). Into tmux the text goes on stdin (`tmux.js` `loadTmuxBuffer`, `load-buffer -`), never as a
+  `set-buffer` argument: tmux refuses a command over about 16 KB ("command too long"), which a long
+  dictation reaches. Older messages were stashed in `~/.claude-desk-prompts/` behind
   a read-this stub; `unstash`, `readsStash` and `dropEcho` remain only to render those turns, and go
   inert as the files are swept at thirty days.
 - **Whatever is typed goes inside bracketed-paste markers, and Enter follows as a keypress.** Without a

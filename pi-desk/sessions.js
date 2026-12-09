@@ -18,6 +18,7 @@ import { typeable, transcriptSize, awaitSubmitted, awaitTranscript } from '../or
 import { expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { stopTurn } from '../orchestrator/src/interrupt.js';
 import { removeSessionCgroup } from './cgroups.js';
+import { loadTmuxBuffer } from '../orchestrator/src/tmux.js';
 
 const exec = promisify(execFile);
 
@@ -117,7 +118,7 @@ export async function typeInto(target, text, { expect = null, cmd = null } = {})
   if (cmd) expectPrompt(target, text, cmd);
   const line = typeable(text);
   const buf = `pd-${target}`;
-  await exec('tmux', ['set-buffer', '-b', buf, '--', line], { timeout: 10000 });
+  await loadTmuxBuffer([], buf, line, { env: process.env });
   await exec('tmux', ['paste-buffer', '-p', '-r', '-d', '-b', buf, '-t', target], { timeout: 10000 });
   await new Promise((r) => setTimeout(r, 300));
   await exec('tmux', ['send-keys', '-t', target, 'Enter'], { timeout: 10000 });

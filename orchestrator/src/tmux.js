@@ -10,7 +10,7 @@
 //
 // A private server (`-L desk`) with its own config (../tmux.conf) keeps these apart from any tmux
 // Jared runs by hand and from his ~/.tmux.conf. From a shell: `tmux -L desk attach -t <mac-…>`.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
@@ -53,13 +53,35 @@ export async function runInTmux(name, shellCmd) {
 }
 
 /**
+ * Put `text` in tmux paste buffer `buf`, read from stdin (`load-buffer -`). Never `set-buffer <text>`:
+ * a command's arguments travel to the tmux server in one message, which tmux caps at about 16 KB, so a
+ * long dictated follow-up fails with "command too long". stdin has no such limit. `baseArgs` picks the
+ * server (the Mac's private `-L desk`; pi-desk passes none, for the default one).
+ */
+export function loadTmuxBuffer(baseArgs, buf, text, { env: e = env, timeout = 10000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn('tmux', [...baseArgs, 'load-buffer', '-b', buf, '-'], { env: e, stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = '';
+    const t = setTimeout(() => { p.kill(); reject(new Error(`tmux load-buffer timed out after ${timeout} ms`)); }, timeout);
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', (x) => { clearTimeout(t); reject(x); });
+    p.on('close', (code) => {
+      clearTimeout(t);
+      if (code === 0) resolve();
+      else reject(new Error(`tmux load-buffer exited ${code}: ${err.trim()}`));
+    });
+    p.stdin.end(text);
+  });
+}
+
+/**
  * Type `line` into the session and press Enter. Bracketed paste (`-p`), so a long or multi-line
  * message lands in the composer whole and the Enter after it submits; the same as pi-desk `typeInto`.
  * Whether it was submitted is the caller's to confirm from the transcript.
  */
 export async function sendToTmux(name, line) {
   const buf = `od-${name}`;
-  await tmux(['set-buffer', '-b', buf, '--', line]);
+  await loadTmuxBuffer(base, buf, line);
   await tmux(['paste-buffer', '-p', '-r', '-d', '-b', buf, '-t', `=${name}:`]);
   await new Promise((r) => setTimeout(r, 300));
   await tmux(['send-keys', '-t', `=${name}:`, 'Enter']);
