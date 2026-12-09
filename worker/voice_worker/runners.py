@@ -179,14 +179,16 @@ def report_usage(info: dict) -> None:
     CLAUDE_CODE_OAUTH_TOKEN lacks the user:profile scope the usage endpoint needs."""
     w = (info or {}).get("unifiedWindows") or {}
     five, week = w.get("five_hour") or {}, w.get("seven_day") or {}
-    if five.get("utilization") is None or week.get("utilization") is None:
+    # A plan with no 5-hour limit (Ultra) reports the weekly window alone; the 5-hour columns are null.
+    if week.get("utilization") is None:
         return
 
     def at(ts):
         return datetime.fromtimestamp(ts, timezone.utc).isoformat() if ts else None
 
     row = {"source": f"worker:{WORKER_ID}", "status": info.get("status"),
-           "five_hour_pct": round(five["utilization"] * 100, 1), "five_hour_resets_at": at(five.get("resetsAt")),
+           "five_hour_pct": None if five.get("utilization") is None else round(five["utilization"] * 100, 1),
+           "five_hour_resets_at": at(five.get("resetsAt")),
            "seven_day_pct": round(week["utilization"] * 100, 1), "seven_day_resets_at": at(week.get("resetsAt"))}
 
     def _go():
