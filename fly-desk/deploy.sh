@@ -12,7 +12,7 @@ VP=$(cd .. && pwd)
 mkdir -p data-layer govee-mcp gmail-mcp host/orchestrator
 cp $DL/package.json $DL/tsconfig.json $DL/ops_report.cjs data-layer/   # mcp.ts loads ../ops_report.cjs
 cp -R $DL/src data-layer/src
-cp $GV/govee_mcp.py govee-mcp/
+cp $GV/govee_mcp.py $GV/sbauth.py govee-mcp/
 cp $GM/gmail_mcp.py gmail-mcp/
 cp -R $VP/pi-desk host/pi-desk
 cp -R $VP/orchestrator/src host/orchestrator/src

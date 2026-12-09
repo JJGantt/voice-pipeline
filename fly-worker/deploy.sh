@@ -17,7 +17,7 @@ cp $DL/package.json $DL/tsconfig.json $DL/ops_report.cjs data-layer/
 cp -R $DL/src data-layer/src
 cp $VP/mcp-voice/package.json $VP/mcp-voice/package-lock.json mcp-voice/ 2>/dev/null || true
 cp -R $VP/mcp-voice/src mcp-voice/src
-cp $GV/govee_mcp.py govee-mcp/
+cp $GV/govee_mcp.py $GV/sbauth.py govee-mcp/
 cp $GM/gmail_mcp.py gmail-mcp/   # the script only: its .env holds the credential, which Fly keeps as secrets
 cp $VP/worker/worker.py worker.py
 cp -R $VP/worker/voice_worker voice_worker && rm -rf voice_worker/__pycache__
