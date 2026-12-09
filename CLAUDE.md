@@ -179,8 +179,7 @@ What gets handed on: a launch or resume with no room on the Pi; a failure anothe
 by a machine that stopped before finishing it (`CLAIM_STALE_S`). Those last two go to Fly, a resume or a
 follow-up as a `resume_mirrored` of its conversation with the words riding along, and are reported as
 errors: work reaching Fly that way means the machine it was meant for did not take it. A late follow-up
-for a session open on the machine that finds it is simply delivered. `desk_queue` is written by nothing;
-pi-desk routes out any rows left in it once, at startup.
+for a session open on the machine that finds it is simply delivered.
 
 A move is prepared before anything is closed: Fly is woken first, so a destination that will not answer
 leaves the session running where it is, and a handoff that fails after the close resumes the session

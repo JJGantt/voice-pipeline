@@ -1,6 +1,7 @@
 // Thin Supabase REST helpers using the service_role key. No SDK; plain fetch
 // (Node 20+ has global fetch). All calls go through PostgREST.
 import { config } from './config.js';
+import { signedRow } from './desksign.js';
 
 function headers(extra = {}) {
   return {
@@ -216,7 +217,7 @@ export async function insertCommand(kind, payload) {
   const res = await fetch(`${base()}/desk_commands`, {
     method: 'POST',
     headers: headers({ Prefer: 'return=minimal' }),
-    body: JSON.stringify({ id, kind, payload }),
+    body: JSON.stringify(signedRow({ id, kind, payload })),
   });
   if (!res.ok) throw new Error(`insertCommand ${res.status}: ${await res.text()}`);
   return id;

@@ -27,6 +27,7 @@ import { promisify } from 'node:util';
 import { config } from './config.js';
 
 const exec = promisify(execFile);
+import { refuseUnsigned } from './desksign.js';
 import { pendingCommands, claimCommand, finishCommand, upsertDeskSession, deskSession,
          patchDeskSession, deadLetterCommand, abandonedClaims, insertCommand, patchDeskSessionIf,
          deskSessionsFor, workerPresence } from './supabase.js';
@@ -682,6 +683,7 @@ async function drain() {
   drainAgain = false;
   try {
     for (const cmd of await pendingCommands()) {
+      if (await refuseUnsigned(cmd, { claim: claimCommand, finish: finishCommand })) continue;
       const ageS = (Date.now() - new Date(cmd.created).getTime()) / 1000;
       // Late: a laptop that was asleep must not wake up and open every terminal queued in the
       // meantime, and the work must still happen, so it goes to Fly. Not a command already for Fly,

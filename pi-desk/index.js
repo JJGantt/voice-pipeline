@@ -46,6 +46,7 @@ import { sessionOf, backgroundOf } from '../orchestrator/src/discover.js';
 import { codexSessionOf, codexReady } from '../orchestrator/src/codex.js';
 import { sweepScratch } from './scratch.js';
 import { forwardMovedFollowUp } from './moved.js';
+import { signedRow, refuseUnsigned } from '../orchestrator/src/desksign.js';
 import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
 import { setupCgroups, limitSession, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
@@ -338,7 +339,7 @@ async function sendCommand(kind, payload) {
   const id = randomUUID();
   await sb('desk_commands', {
     method: 'POST', headers: { Prefer: 'return=minimal' },
-    body: JSON.stringify({ id, kind, payload }),
+    body: JSON.stringify(signedRow({ id, kind, payload })),
   });
   if (payload.target === 'mac' && !FLY) confirmMac(id, kind, payload);
   return id;
@@ -810,44 +811,6 @@ async function reapIdleSessions(residents) {
     await park(r.name);
   }
   return kept;
-}
-
-// ---- the old queue --------------------------------------------------------
-// `desk_queue` held work this machine had no room for, until a slot came free. Nothing writes it any
-// more: work this machine cannot take goes to another machine at once (handOpen, handResume). Rows left
-// from before are routed out once, at startup, through the same admission as any command.
-async function drainQueue() {
-  let rows;
-  try { rows = await sb(`desk_queue?worker=eq.${WORKER}&claimed=is.null&select=*&order=created.asc`); }
-  catch (e) { return console.error('[pi-desk] reading the old queue:', e.message); }
-  for (const next of rows || []) {
-    try {
-      const claimed = await sb(`desk_queue?id=eq.${encodeURIComponent(next.id)}&claimed=is.null`, {
-        method: 'PATCH', headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ claimed: new Date().toISOString() }),
-      });
-      if (!Array.isArray(claimed) || !claimed.length) continue;
-    } catch (e) { console.error('[pi-desk] claiming a queued row:', e.message); continue; }
-    // As a command, so it is admitted, launched or handed on exactly as one would be.
-    let cmd = { id: randomUUID(), kind: 'open_session',
-                payload: { name: next.repo, prompt: next.prompt || undefined, report: next.report === true || undefined,
-                           label: next.label || undefined, ...(next.agent === 'codex' ? { agent: 'codex' } : {}) } };
-    try {
-      if (next.resume_id) {
-        const parked = (await sb(`desk_sessions?claude_session_id=eq.${encodeURIComponent(next.resume_id)}` +
-          '&select=id&order=started.desc.nullslast&limit=1'))?.[0];
-        if (!parked) throw new Error(`no parked row for ${next.resume_id}`);
-        cmd = { id: cmd.id, kind: 'resume_session', payload: { session: parked.id, prompt: next.prompt || undefined, report: next.report === true } };
-      }
-      console.log(`[pi-desk] from the old queue -> ${await runCommand(cmd)}`);
-    } catch (e) {
-      console.error('[pi-desk] queued launch failed:', e.message);
-      // The queued row is deleted below either way, so its words are kept here, as for any command.
-      await deadLetter(cmd, `queued launch failed: ${e.message}`);
-    }
-    await sb(`desk_queue?id=eq.${encodeURIComponent(next.id)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } })
-      .catch((e) => console.error('[pi-desk] dequeue:', e.message));
-  }
 }
 
 // Awake AND signed in (route.js presenceReady): a Mac whose /login has expired launches a session that
@@ -1513,6 +1476,7 @@ async function drain() {
     const macAwake = FLY || await macIsAwake();
 
     for (const cmd of rows) {
+      if (await refuseUnsigned(cmd, { claim, finish })) continue;
       const target = (cmd.payload || {}).target;
       // Fly takes only what is addressed to it: it is the last resort, chosen by the dispatcher.
       const mine = FLY ? target === 'fly' : (target === 'pi' || (!target && !macAwake));
@@ -1754,7 +1718,6 @@ if (!FLY) startLive('pi');
 // matter, so the subscription is not narrowed to inserts.
 rt = watchTable({ channel: 'pi-desk-commands', table: 'desk_commands', event: '*', onChange: onCommandEvent, tag: 'pi-desk' });
 drain();
-drainQueue();
 // The backstop stretches out while realtime is healthy and tightens when it is not, so a subscription
 // that dies silently degrades to slow-but-working instead of stopping altogether.
 let pollTimer = null;
