@@ -85,9 +85,9 @@ export function checkCommand(row, { signers = SIGNERS, now = Date.now() } = {}) 
   return { refused: 'bad signature' };
 }
 
-// Off while the writers roll out: a row that would be refused is only logged. On, a session host claims a
-// refused row (so no other host acts on it either), marks it, and reports it.
-export const ENFORCE = false;
+// On: a session host claims a refused row (so no other host acts on it either), marks it, and reports it.
+// Off, a row that would be refused is only logged and still runs; that is for rolling out a new signer.
+export const ENFORCE = true;
 const noted = new Set();
 
 /** True when the consumer must not act on `cmd`. Every drain calls it on every pending row before anything else. */

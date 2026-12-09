@@ -251,8 +251,8 @@ after signing is refused like a forged one. `SIGNERS` in that file is every sign
 the Mac, the Pi, `fly-worker`, `fly-desk`, `responder`. Each signer's seed is `DESK_SIGNING_KEY` or
 `~/.config/desk/signing-key`; an insert without one throws rather than writing a row the hosts would drop.
 
-While `ENFORCE` is false a refused row is only logged (`would be refused`) and still runs; that is the
-rollout state, until every writer is signing.
+A refused row is claimed, marked `error` with `refused: <why>`, and reported. Turning `ENFORCE` off makes
+it only log `would be refused` and run the row: for rolling out a new writer, never as a fix.
 
 ## Status `fallback`: claimed like any command
 
