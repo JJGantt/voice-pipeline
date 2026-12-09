@@ -95,12 +95,12 @@ Two Fly apps, each deployed from its own directory, and most of what they ship i
 time. Editing a copy is lost work; edit the source.
 
 - **`server/` → `jared-voice`**: the ESP wake-word/transcription server and the Govee inventory sync.
-  `assemble.sh` copies `sync_devices.py` in from the govee-mcp checkout and `endpointing.py` from
-  `shared/`. `server.py`, `voice_server/`, `tests/` and the deploy files are genuinely source. Deploy with:
+  `assemble.sh` copies `sync_devices.py` in from the govee-mcp checkout and `endpointing.py` and
+  `voicesign.py` from `shared/`. `server.py`, `voice_server/`, `tests/` and the deploy files are genuinely source. Deploy with:
 
       cd server && ./assemble.sh && flyctl deploy --now -a jared-voice
 
-- **`fly-worker/` → `jared-voice-worker`**: the voice worker. `deploy.sh` copies `worker/worker.py` and `worker/voice_worker/`,
+- **`fly-worker/` → `jared-voice-worker`**: the voice worker. `deploy.sh` copies `worker/worker.py`, `worker/voice_worker/`, `shared/voicesign.py`,
   `mcp-voice/`, the data-layer source and `govee_mcp.py` in (all gitignored), then deploys with the
   newest Claude Code baked in. Deploy with:
 
@@ -253,6 +253,35 @@ the Mac, the Pi, `fly-worker`, `fly-desk`, `responder`. Each signer's seed is `D
 
 A refused row is claimed, marked `error` with `refused: <why>`, and reported. Turning `ENFORCE` off makes
 it only log `would be refused` and run the row: for rolling out a new writer, never as a fix.
+
+## A voice request runs only if a voice writer signed it
+
+A pending `voice_requests` row is a full turn with every tool, and anything holding the service key can
+write one. So the worker checks every row's `token` (`worker/voice_worker/signing.py`, over
+`shared/voicesign.py`) before it groups or claims anything, and again on the row its claim returns. The token
+covers what decides the turn: `transcript`, `alt_transcript`, `source`, `always_on`, `about_id`,
+`attachments`, `route`. Since `source` and `always_on` are signed, `is_manual` can trust them.
+
+It is written in the same write that hands the row to the workers, by whoever does that: the hub
+(status-hub `lib/rowsign.js` `signVoiceRequest`, every insert in `routes/voice.js`), the jared-voice server
+(`server/voice_server/lifecycle.py`, at the PATCH that sets the transcript), the Mac listener and wakefree,
+the `voice-fallback` edge function (data-layer `supabase/functions/voice-fallback/voicesign.mjs`), and the
+Mac worker's local Whisper (`transcribe_local`). A row opened at capture-accept and filled in later is signed at
+the fill, and that write sets every covered field again, so a field changed in between does not survive.
+The Mac transcribes an `untranscribed` clip only when the row is signed and its clip is `<id>.<ext>`,
+because the transcript it writes carries the Mac's own signature.
+
+`SIGNERS` in `shared/voicesign.py` is every public key: `hub` (`HUB_SIGNING_KEY`), `mac` (the Mac's desk
+key, `~/.config/desk/signing-key`), `jared-voice` (Fly secret `VOICE_SIGNING_KEY`), `voice-fallback` (the
+function secret `VOICE_SIGNING_KEY`). A new writer gets its own seed and a line there. The digest is
+canonical JSON and must come out byte for byte the same in Python, the hub's JS and the function's
+WebCrypto: the three test suites pin one vector (`worker/tests/test_signing.py`). A Python writer without a
+key writes the row unsigned and logs an error, so the worker refuses and reports it instead of the command
+disappearing at the writer.
+
+A refused row is ended `error` with `refused: <why>` in one conditional write, and reported. `ENFORCE` in
+`signing.py` off makes the worker only log `would be refused` and run the row: for rolling out a new
+writer, never as a fix. Accepted rows log `signed by <signer>`.
 
 ## Status `fallback`: claimed like any command
 
