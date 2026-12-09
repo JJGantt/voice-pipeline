@@ -49,7 +49,7 @@ RUN python3 -m venv /opt/gmail-venv && /opt/gmail-venv/bin/pip install --no-cach
 COPY gmail-mcp /app/gmail-mcp
 
 WORKDIR /app
-COPY worker.py entrypoint.sh ./
+COPY worker.py voicesign.py entrypoint.sh ./
 COPY voice_worker ./voice_worker
 
 # /data is the volume: transcripts (CLAUDE_CONFIG_DIR), the worker's log and its state survive restarts.

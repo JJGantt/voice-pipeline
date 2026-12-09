@@ -8,12 +8,14 @@ the one method that talks to the model, and runs each scripted tool call through
 """
 
 import json
+import os
 import re
 import uuid
 from datetime import datetime, timezone, timedelta
 from urllib.parse import urlsplit, parse_qsl
 
 import httpx
+import voicesign
 
 SUPABASE_HOST = "supabase.test"
 
@@ -103,6 +105,8 @@ class FakePostgrest:
     def insert(self, table: str, **row) -> dict:
         row.setdefault("id", str(uuid.uuid4()))
         row.setdefault("created_at", iso(datetime.now(timezone.utc)))
+        if table == "voice_requests" and "token" not in row and os.environ.get("VOICE_SIGNING_KEY"):
+            row["token"] = voicesign.sign(row)   # what a voice writer does; pass token= to write one unsigned
         self.rows(table).append(row)
         return row
 

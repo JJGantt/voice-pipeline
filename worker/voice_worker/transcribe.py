@@ -9,10 +9,12 @@ import time
 from datetime import datetime, timezone, timedelta
 
 import httpx
+import voicesign
 
 from .config import SUPABASE_KEY, SUPABASE_URL, UNTRANSCRIBED_MAX_S, WORKER_ID, _NOTHING_SAID
 from .logs import alert_failure, log, log_error, log_occurrence, now_iso
 from .db import report_failure
+from . import signing
 
 
 # THE LAST TRANSCRIBER. When Groq and OpenAI both fail, the hub keeps the clip and queues the row
@@ -36,8 +38,14 @@ def transcribe_local(rec: dict) -> None:
     if not (rid and audio.get("path")) or not local_whisper_ready():
         return
     hdr = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
+    # The transcript written here is signed by this machine, so the clip has to be one a voice writer queued:
+    # the row signed, and its clip the one the hub keeps under the row's own id.
+    if not str(audio["path"]).startswith(f"{rid}."):
+        rec = {**rec, "token": None}
     url = f"{SUPABASE_URL}/rest/v1/voice_requests?id=eq.{rid}"
     try:
+        if signing.refused(_Db(hdr), rec, statuses="untranscribed"):
+            return
         took = httpx.patch(url + "&status=eq.untranscribed", json={"status": "transcribing", "updated_at": now_iso()},
                            headers={**hdr, "Content-Type": "application/json", "Prefer": "return=representation"},
                            timeout=10)
@@ -58,7 +66,9 @@ def transcribe_local(rec: dict) -> None:
         if not text or _NOTHING_SAID.match(text):
             body = {"status": "error", "error": "nothing heard (local Whisper)", "updated_at": now_iso()}
         else:
-            body = {"transcript": text, "status": "pending", "transcribed_at": now_iso(), "updated_at": now_iso()}
+            body = {**voicesign.signed({**voicesign.covered(rec), "id": rid, "transcript": text}),
+                    "status": "pending", "transcribed_at": now_iso(), "updated_at": now_iso()}
+            body.pop("id")
         httpx.patch(url + "&status=eq.transcribing", json=body,
                     headers={**hdr, "Content-Type": "application/json"}, timeout=10).raise_for_status()
         log(f"local Whisper transcribed {rid} in {time.monotonic() - t0:.1f}s: {text[:80]!r}")
@@ -73,6 +83,18 @@ def transcribe_local(rec: dict) -> None:
                       f"Request {rid}: Groq and OpenAI had both failed, and the Mac's local Whisper failed too.")
 
 
+class _Db:
+    """The one write `signing.refused` makes, for this module's plain-httpx calls."""
+    def __init__(self, hdr):
+        self.hdr = hdr
+
+    def patch(self, table, query, body, extra_headers=None):
+        r = httpx.patch(f"{SUPABASE_URL}/rest/v1/{table}?{query}", json=body,
+                        headers={**self.hdr, "Content-Type": "application/json", **(extra_headers or {})}, timeout=10)
+        r.raise_for_status()
+        return r.json() if r.content else None
+
+
 def sweep_untranscribed() -> None:
     """On subscribe (Mac only): take any queued clip the socket missed while it was down."""
     if not local_whisper_ready():
@@ -81,7 +103,7 @@ def sweep_untranscribed() -> None:
         since = (datetime.now(timezone.utc) - timedelta(seconds=UNTRANSCRIBED_MAX_S)).isoformat()
         resp = httpx.get(f"{SUPABASE_URL}/rest/v1/voice_requests",
                          params={"status": "eq.untranscribed", "audio": "not.is.null", "created_at": f"gte.{since}",
-                                 "select": "id,audio"},
+                                 "select": f"{signing.COLUMNS},audio"},
                          headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}, timeout=10)
         # An error answer (a PostgREST error object, a 522 page) is a failed sweep, never a list of rows:
         # iterating an error object hands its keys to transcribe_local.

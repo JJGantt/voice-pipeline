@@ -3,4 +3,6 @@ sounddevice
 numpy
 scipy
 httpx
+# Ed25519 for signed voice requests (shared/voicesign.py).
+cryptography>=42
 ops-report @ https://github.com/JJGantt/ops-report/archive/refs/tags/v1.2.0.tar.gz

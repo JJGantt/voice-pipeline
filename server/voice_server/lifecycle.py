@@ -4,9 +4,11 @@
 import asyncio
 import logging
 import re
+import uuid
 from datetime import datetime, timezone
 
 import httpx
+import voicesign  # copied into the build context by assemble.sh (shared/voicesign.py)
 
 from . import config, db
 
@@ -26,6 +28,16 @@ async def notify_transcribe_failure() -> None:
             r.raise_for_status()
     except Exception as e:  # noqa: BLE001
         log.error("transcribe-failure notice NOT posted to the hub: %s", e)
+
+
+def _signed(row: dict) -> dict:
+    """The row with its token (shared/voicesign.py): the worker acts on no other. A missing key is reported and
+    the row written unsigned, which the worker then refuses and reports too, rather than losing the command here."""
+    try:
+        return voicesign.signed(row)
+    except Exception as e:  # noqa: BLE001
+        log.error("voice request %s left unsigned: %s", row.get("id"), e)
+        return row
 
 
 async def open_request(cap_start: str | None = None, cap_end: str | None = None,
@@ -104,8 +116,9 @@ async def handle_transcript(text: str, duration_s: float, truncated: bool,
                             headers=db.headers("return=representation"),
                             # transcribed_at marks STT-done (transcribing→pending) so the created→claimed gap
                             # splits into STT (created→transcribed_at) vs worker pickup (transcribed_at→claimed_at).
-                            json={"transcript": text, "status": "pending", **alt_field,
-                                  "transcribed_at": now, "updated_at": now},
+                            json={**_signed({"id": rid, "transcript": text, "source": "fly",
+                                             "always_on": always_on, **alt_field}),
+                                  "status": "pending", "transcribed_at": now, "updated_at": now},
                         )
                         r.raise_for_status()
                         if not r.json():
@@ -121,7 +134,8 @@ async def handle_transcript(text: str, duration_s: float, truncated: bool,
                 # Fallback (no lifecycle row): insert at enqueue. Checked, so a refused insert is an error.
                 r = await c.post(
                     db.url("/rest/v1/voice_requests"), headers=db.headers("return=minimal"),
-                    json={"transcript": text, "source": "fly", "always_on": always_on, **alt_field,
+                    json={**_signed({"id": str(uuid.uuid4()), "transcript": text, "source": "fly",
+                                     "always_on": always_on, **alt_field}),
                           **({"capture_start": cap_start} if cap_start else {}),
                           **({"capture_end": cap_end} if cap_end else {})},
                 )

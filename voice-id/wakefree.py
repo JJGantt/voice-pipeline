@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
@@ -92,6 +93,7 @@ KEEPALIVE_MARGIN = 0.16      # hysteresis: once confirmed, stay locked unless ma
 # Everything that decides a capture's SPAN is shared with the ESP server, because the two mics must endpoint
 # identically: shared/endpointing.py. ACCEPT_THRESHOLD is rebound at boot from app_settings.
 sys.path.insert(0, str(HERE.parent / "shared"))
+import voicesign  # noqa: E402  (shared/voicesign.py)
 from endpointing import (  # noqa: E402
     VAD_WINDOW_S, VAD_CHECK_EVERY_S, VAD_NO_JARED_ABORT_S, absent_misses, PREROLL_S,
     HISTORY_S, BACKFILL_MAX_S, BACKFILL_STEP_S, BACKFILL_THR, ACCEPT_THRESHOLD, ACCEPT_MAX_S,
@@ -376,6 +378,16 @@ def open_request(cap_start: str, cap_end: str) -> str | None:
         return None
 
 
+def _signed(row: dict) -> dict:
+    """The row with this Mac's token (shared/voicesign.py): the worker acts on no other. A missing key is
+    reported and the row written unsigned, which the worker then refuses and reports too."""
+    try:
+        return voicesign.signed(row)
+    except Exception as e:  # noqa: BLE001
+        log_error(f"voice request {row.get('id')} left unsigned: {e}")
+        return row
+
+
 def update_request_pending(rid: str, text: str) -> None:
     """Fill the lifecycle row in with the transcript and hand it to the workers (status 'pending').
     Checked and retried, and guarded on 'transcribing' so a late write cannot revive a row the worker's
@@ -385,8 +397,9 @@ def update_request_pending(rid: str, text: str) -> None:
             r = httpx.patch(f"{SUPABASE_URL}/rest/v1/voice_requests?id=eq.{rid}&status=eq.transcribing",
                             headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
                                      "Content-Type": "application/json", "Prefer": "return=representation"},
-                            json={"transcript": text, "status": "pending",
-                                  "updated_at": datetime.now(timezone.utc).isoformat()}, timeout=10)
+                            json={**_signed({"id": rid, "transcript": text, "source": "mac", "always_on": True}),
+                                  "status": "pending", "updated_at": datetime.now(timezone.utc).isoformat()},
+                            timeout=10)
             r.raise_for_status()
             if not r.json():
                 log_error(f"enqueue: row {rid} is no longer transcribing; transcript dropped")
@@ -416,7 +429,7 @@ def enqueue(text: str, cap_start: str | None = None, cap_end: str | None = None)
     if not (SUPABASE_KEY and text):
         return
     try:
-        payload = {"transcript": text, "source": "mac", "focus": "hub", "always_on": True}
+        payload = {"focus": "hub", **_signed({"id": str(uuid.uuid4()), "transcript": text, "source": "mac", "always_on": True})}
         if cap_start:
             payload["capture_start"] = cap_start
         if cap_end:

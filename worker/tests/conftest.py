@@ -18,6 +18,18 @@ HERE = pathlib.Path(__file__).resolve().parent
 WORKER_DIR = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(WORKER_DIR))
+sys.path.insert(0, str(WORKER_DIR.parent / "shared"))
+
+import voicesign  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+
+# The suite's own voice signer: rows the fakes insert are signed with it, and the worker trusts it alongside
+# the real signers. Never a real machine's key, which the worker would otherwise read from ~/.config.
+_TEST_SEED = Ed25519PrivateKey.generate()
+TEST_KEY = voicesign._b64e(_TEST_SEED.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                                                    serialization.NoEncryption()))
+TEST_PUB = voicesign._b64e(_TEST_SEED.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
 
 from fakes import FakePostgrest, SUPABASE_HOST, scripted_runner_class  # noqa: E402
 
@@ -84,7 +96,9 @@ def load(monkeypatch, tmp_path):
             "MESSAGES_MCP_URL": "", "REALTIME": "0", "OPS_TOKEN": "", "OPS_URLS": "http://127.0.0.1:9",
             "PETLIBRO_MCP_PY": "/nonexistent", "GMAIL_MCP_PY": "/nonexistent",
             "OPS_SPOOL": str(tmp_path / "ops-spool.jsonl"), "ANTHROPIC_API_KEY": "", "MIC_QUIET_S": "2.5", "MAX_HOLD_S": "25",
+            "VOICE_SIGNING_KEY": TEST_KEY,
         }
+        monkeypatch.setattr(voicesign, "SIGNERS", {**voicesign.SIGNERS, "test": TEST_PUB})
         base.update({k: str(v) for k, v in env.items()})
         for k, v in base.items():
             monkeypatch.setenv(k, v)

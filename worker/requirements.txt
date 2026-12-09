@@ -1,6 +1,8 @@
 # The worker's packages as the Fly image (fly-worker/Dockerfile) installs them. The Pi's .venv-worker and
 # the Mac's server/.venv hold the same packages at versions of their own; they take the ops-report line.
 httpx==0.27.2
+# Ed25519 for signed voice requests (shared/voicesign.py).
+cryptography>=42
 realtime==2.31.0
 claude-agent-sdk
 # govee_mcp.py imports mcp.server.fastmcp, which 2.x removed: an unpinned rebuild leaves the worker with

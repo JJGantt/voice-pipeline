@@ -5,3 +5,4 @@ worker.py
 gmail-mcp/
 requirements.txt
 voice_worker/
+voicesign.py

@@ -3,7 +3,7 @@
 # newest Claude Code baked in. The assembled copies are build inputs only (.gitignore); edit the sources.
 set -euo pipefail
 cd "$(dirname "$0")"
-rm -rf data-layer mcp-voice govee-mcp gmail-mcp worker.py voice_worker requirements.txt
+rm -rf data-layer mcp-voice govee-mcp gmail-mcp worker.py voicesign.py voice_worker requirements.txt
 pick() { for d in "$@"; do [ -d "$d/.git" ] && { echo "$d"; return; }; done; echo "no checkout among: $*" >&2; exit 1; }
 DL=${DATA_LAYER_DIR:-$(pick ~/repos/data-layer ~/data-layer)}
 # The image carries this checkout's src/, so a stale one silently ships old tools to every voice turn.
@@ -20,6 +20,7 @@ cp -R $VP/mcp-voice/src mcp-voice/src
 cp $GV/govee_mcp.py $GV/sbauth.py govee-mcp/
 cp $GM/gmail_mcp.py gmail-mcp/   # the script only: its .env holds the credential, which Fly keeps as secrets
 cp $VP/worker/worker.py worker.py
+cp $VP/shared/voicesign.py voicesign.py   # the voice request signer, beside worker.py on sys.path
 cp -R $VP/worker/voice_worker voice_worker && rm -rf voice_worker/__pycache__
 cp $VP/worker/requirements.txt requirements.txt   # the worker's Python packages, ops-report among them
 # Build and push first, then swap the machine only while the worker is idle. A deploy stops the worker

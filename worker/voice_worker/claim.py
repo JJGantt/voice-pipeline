@@ -4,7 +4,7 @@ import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
 
-from . import runstate
+from . import runstate, signing
 from .config import BUSY_WAIT_S, DEDUP_TOL_S, DEDUP_WINDOW_S, FAILOVER_S, HEARTBEAT_FRESH_S, LEASE_S, ORPHAN_REPLAY_MAX_S, MAX_HOLD_S, MIC_QUIET_S, RECLAIM_SWEEP_S, STANDBY_CHECK_S, UNTRANSCRIBED_MAX_S, WORKER_ID
 from .db import Supabase, degraded
 from .logs import _parse_ts, alert_failure, log, log_error, now_iso
@@ -241,8 +241,11 @@ def claim_one(db: Supabase) -> dict | None:
     pending = db.get(
         "voice_requests",
         f"status={statuses}&failed_on=not.cs.{{{WORKER_ID}}}&order=created_at.asc&limit=8"
-        "&select=id,transcript,source,status,created_at,updated_at,capture_start,capture_end,failed_on",
+        f"&select={signing.COLUMNS},created_at,updated_at,capture_start,capture_end,failed_on",
     )
+    # Unsigned or altered rows are set aside before anything else, so one can neither run nor win a group
+    # of captures against the real one (signing.py).
+    pending = [r for r in pending or [] if not signing.refused(db, r)]
     fb = next((r for r in pending or [] if r.get("status") == "fallback"), None)
     if fb and runstate._running:
         # A `fallback` row (the hub did not answer, so it came through Supabase's voice-fallback function)
@@ -261,8 +264,8 @@ def claim_one(db: Supabase) -> dict | None:
                        {"status": "claimed", "claimed_by": WORKER_ID, "claim_epoch": WORKER_EPOCH,
                         "claimed_at": now_iso(), "assigned_to": WORKER_ID, "updated_at": now_iso(), **_new_lease()},
                        extra_headers={"Prefer": "return=representation"})
-        return _leased(got[0]) if got else None
-    pending = [r for r in pending or [] if r.get("status") == "pending"]
+        return _accepted(db, got[0]) if got else None
+    pending = [r for r in pending if r.get("status") == "pending"]
     # SPOKEN ORDER, not arrival order. A watch that loses the hub holds its clips and sends them together
     # when it gets back, and the uploads land in whatever order they finish: a correction ("I said 11")
     # then runs before the command it corrects and guesses at it. A row with no capture window (typed)
@@ -374,7 +377,18 @@ def claim_one(db: Supabase) -> dict | None:
             continue
         db.patch("voice_requests", f"id=eq.{other['id']}&status=eq.pending",
                  {"status": "done", "result": SUPERSEDED_RESULT, "updated_at": now_iso()})
-    return _leased(claimed[0])
+    return _accepted(db, claimed[0])
+
+
+def _accepted(db: Supabase, req: dict) -> dict | None:
+    """The row as claimed, checked again: the check before the claim read it, and the claim is the read
+    that counts (a row changed in between is refused here)."""
+    if signing.refused(db, req, statuses="claimed"):
+        return None
+    signer = signing.signer_of(req)
+    if signer:
+        log(f"request {req['id']} signed by {signer}")
+    return _leased(req)
 
 
 # ---- the lease: holding a claimed request, and giving it up ---------------------------------------------
