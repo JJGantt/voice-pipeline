@@ -137,6 +137,17 @@ async function runningCommand(pid) {
 }
 
 /**
+ * When a row's session went idle: its last turn boundary, but never before the row's own start. A
+ * resumed session's row starts now while its `active_at` is the last turn of the history it inherited
+ * (turnBoundary reads it back from the transcript), and measured from that alone it was parked seconds
+ * after the resume.
+ */
+export function idleSince(row) {
+  const t = Math.max(Date.parse(row.active_at) || 0, Date.parse(row.started) || 0);
+  return t || NaN;
+}
+
+/**
  * One look at a resident row whose process is `proc`. Records a keyboard touch, and parks the
  * session when it is hosted-only and has been idle long enough. Returns true when it parked it.
  */
@@ -159,7 +170,7 @@ export async function reapIdle(row, proc, transcriptBytes) {
   // A background agent or shell is still working for it; parking the session would kill that work.
   const bg = await backgroundOf(proc, row.transcript_path);
   if (bg.bg_shell || bg.bg_agents) return false;
-  const idleFor = Date.now() - Date.parse(row.active_at || row.started);
+  const idleFor = Date.now() - idleSince(row);
   if (!(idleFor >= IDLE_PARK_MS)) return false;
   // The mirror has to hold the whole conversation, or a resume on the other machine starts short.
   // (A Codex rollout is never mirrored, and resumes only here.)
