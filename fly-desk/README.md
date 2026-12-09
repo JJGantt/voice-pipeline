@@ -67,7 +67,12 @@ session launched in the same seconds exits before claude starts (`no claude came
 `CLAUDE_CODE_OAUTH_TOKEN`, `SUPABASE_URL`, `SUPABASE_KEY`, `GH_TOKEN`, `GIT_USER_NAME` / `GIT_USER_EMAIL`
 (the identity sessions here commit as), `FLY_API_TOKEN` (an org token), `SUPABASE_ACCESS_TOKEN`,
 `GOVEE_API_KEY`, `GOOGLE_CLIENT_ID` / `_SECRET` / `_REFRESH_TOKEN`, `OPS_TOKEN` (the ops responder's, for
-`/incident`), `HUB_TOKEN` (the hub's kiosk token, which sessions here use through status-hub's `bin/hub`). A Google password change revokes the
+`/incident`), `HUB_TOKEN` (the hub's kiosk token, which sessions here use through status-hub's `bin/hub`).
+The data MCP's cloud credentials, the same values as data-layer's `.env` on the Mac: `APPLE_MUSIC_*`,
+`LASTFM_API_KEY`, `MAPS_*`, `SWITCHBOT_TOKEN` / `_SECRET`, `YOUTUBE_*` and `MEROSS_*` (data-layer README).
+Without them every session here fails that tool with "not configured on this machine". `entrypoint.sh`
+passes them to the data server by name (`DATA_KEYS`), because Codex starts an MCP server with only the
+variables its config names; a key added to the data layer goes on that list and in these secrets. A Google password change revokes the
 Claude token here as everywhere; re-set it with `fly secrets set -a jared-desk-fly`.
 
 ## Deploy

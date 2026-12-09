@@ -30,9 +30,13 @@ node - <<'JS'
 const fs = require('fs'), f = `${process.env.HOME}/.claude.json`;
 let c = {}; try { c = JSON.parse(fs.readFileSync(f, 'utf8')); } catch {}
 const env = (...ks) => Object.fromEntries(ks.filter((k) => process.env[k]).map((k) => [k, process.env[k]]));
+const DATA_KEYS = ['SUPABASE_URL', 'SUPABASE_KEY', 'APPLE_MUSIC_KEY_ID', 'APPLE_MUSIC_TEAM_ID', 'APPLE_MUSIC_PRIVATE_KEY',
+  'APPLE_MUSIC_USER_TOKEN', 'LASTFM_API_KEY', 'MAPS_KEY_ID', 'MAPS_TEAM_ID', 'MAPS_PRIVATE_KEY', 'SWITCHBOT_TOKEN',
+  'SWITCHBOT_SECRET', 'YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET', 'YOUTUBE_REFRESH_TOKEN', 'MEROSS_USERID', 'MEROSS_KEY',
+  'MEROSS_MQTT_DOMAIN', 'MEROSS_THERMOSTAT_UUID'];
 c.hasCompletedOnboarding = true;
 c.mcpServers = {
-  data: { type: 'stdio', command: 'node', args: ['/app/data-layer/dist/mcp.js'], env: env('SUPABASE_URL', 'SUPABASE_KEY'), alwaysLoad: true },
+  data: { type: 'stdio', command: 'node', args: ['/app/data-layer/dist/mcp.js'], env: env(...DATA_KEYS), alwaysLoad: true },
   'govee-lights': { type: 'stdio', command: 'python3', args: ['/app/govee-mcp/govee_mcp.py'], env: env('GOVEE_API_KEY', 'SUPABASE_URL', 'SUPABASE_KEY') },
   gmail: { type: 'stdio', command: '/opt/gmail-venv/bin/python', args: ['/app/gmail-mcp/gmail_mcp.py'],
            env: env('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN') },
@@ -48,9 +52,13 @@ node - <<'JS' > "$CODEX_HOME/config.toml"
 const env = (...ks) => '{ ' + ks.filter((k) => process.env[k]).map((k) => `${k} = ${JSON.stringify(process.env[k])}`).join(', ') + ' }';
 const srv = (name, command, args, e) => `[mcp_servers.${name}]\ncommand = ${JSON.stringify(command)}\nargs = ${JSON.stringify(args)}\n`
   + `env = ${e}\ndefault_tools_approval_mode = "approve"\n`;
+const DATA_KEYS = ['SUPABASE_URL', 'SUPABASE_KEY', 'APPLE_MUSIC_KEY_ID', 'APPLE_MUSIC_TEAM_ID', 'APPLE_MUSIC_PRIVATE_KEY',
+  'APPLE_MUSIC_USER_TOKEN', 'LASTFM_API_KEY', 'MAPS_KEY_ID', 'MAPS_TEAM_ID', 'MAPS_PRIVATE_KEY', 'SWITCHBOT_TOKEN',
+  'SWITCHBOT_SECRET', 'YOUTUBE_CLIENT_ID', 'YOUTUBE_CLIENT_SECRET', 'YOUTUBE_REFRESH_TOKEN', 'MEROSS_USERID', 'MEROSS_KEY',
+  'MEROSS_MQTT_DOMAIN', 'MEROSS_THERMOSTAT_UUID'];
 process.stdout.write([
   'approval_policy = "never"', 'sandbox_mode = "danger-full-access"', 'check_for_update_on_startup = false', '',
-  srv('data', 'node', ['/app/data-layer/dist/mcp.js'], env('SUPABASE_URL', 'SUPABASE_KEY')),
+  srv('data', 'node', ['/app/data-layer/dist/mcp.js'], env(...DATA_KEYS)),
   srv('govee-lights', 'python3', ['/app/govee-mcp/govee_mcp.py'], env('GOVEE_API_KEY', 'SUPABASE_URL', 'SUPABASE_KEY')),
   srv('gmail', '/opt/gmail-venv/bin/python', ['/app/gmail-mcp/gmail_mcp.py'], env('GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN')),
 ].join('\n'));
