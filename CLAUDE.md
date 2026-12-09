@@ -241,6 +241,19 @@ On the first tick after a consumer starts, a resident row whose process is gone 
 did not end: it died with the machine. It is parked and resumed with `RESTARTED_MARKER`, and reported as
 an error, unless another machine already holds it.
 
+## A desk command runs only if one of the session-starting machines signed it
+
+Anything holding the Supabase service key can insert a `desk_commands` row, and a row is a Claude session
+with whatever prompt it carries. So both drains call `refuseUnsigned` (`orchestrator/src/desksign.js`) on
+every pending row before anything else, and every insert here goes through `signedRow`. The token covers
+the id, the kind and the payload (canonical JSON, since jsonb reorders keys); a row whose payload changed
+after signing is refused like a forged one. `SIGNERS` in that file is every signer's public key: the hub,
+the Mac, the Pi, `fly-worker`, `fly-desk`, `responder`. Each signer's seed is `DESK_SIGNING_KEY` or
+`~/.config/desk/signing-key`; an insert without one throws rather than writing a row the hosts would drop.
+
+While `ENFORCE` is false a refused row is only logged (`would be refused`) and still runs; that is the
+rollout state, until every writer is signing.
+
 ## Status `fallback`: claimed like any command
 
 A `voice_requests` row with status `fallback` came through Supabase's `voice-fallback` edge function
