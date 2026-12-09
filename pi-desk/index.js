@@ -76,6 +76,7 @@ import { watchTable } from '../orchestrator/src/realtime.js';
 import { missedByChannel } from './heard.js';
 import { streak } from '../orchestrator/src/streak.js';
 import { startLive } from '../orchestrator/src/live.js';
+import { pullFailure } from '../orchestrator/src/pullfail.js';
 
 // Errors go to the ops responder (health/responder) through a copy of its reporter, as does the beat from
 // the reconcile tick below. The Fly host sleeps whenever nothing runs, so it sends no beat: its silence
@@ -903,7 +904,7 @@ async function ensureRepo(name) {
   } catch (e) {
     // Diverged or dirty. Launch anyway, but say so in the prompt — a session that knows its checkout
     // is behind can deal with it; one that doesn't will quietly build on the wrong base.
-    const msg = String(e.stderr || e.message || '').split('\n')[0].slice(0, 200);
+    const msg = pullFailure(e);
     console.error(`[pi-desk] pull failed in ${name}: ${msg}`);
     return { dir, warning: `NOTE: this checkout could not be fast-forwarded (${msg}). Check git status and reconcile with origin before making changes.` };
   }

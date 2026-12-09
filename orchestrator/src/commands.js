@@ -21,6 +21,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
+import { pullFailure } from './pullfail.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config } from './config.js';
@@ -85,7 +86,7 @@ async function pull(dir) {
     await exec('git', ['-C', dir, 'pull', '--ff-only'], { timeout: 120000 });
     return null;
   } catch (e) {
-    const msg = String(e.stderr || e.message || '').split('\n')[0].slice(0, 200);
+    const msg = pullFailure(e);
     console.warn(`[commands] pull failed in ${dir}: ${msg}`);
     return `NOTE: this checkout could not be fast-forwarded (${msg}). Check git status and reconcile with origin before making changes.`;
   }
