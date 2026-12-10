@@ -11,3 +11,21 @@ export function pullFailure(e, max = 500) {
   const text = raw.split('\n').map(l => l.trim()).filter(Boolean).join(' ').replace(/\s+/g, ' ');
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 }
+
+/**
+ * Heal a checkout whose only local commits are already upstream under other hashes.
+ *
+ * A session that pushes by cherry-picking its commit into a side worktree leaves the original on
+ * the checkout's branch, so the branch is "ahead N, behind N" with nothing of its own and
+ * `pull --ff-only` refuses forever. When `git cherry` marks every local commit as already
+ * upstream (`-`), moving the branch to its upstream loses nothing; `reset --keep` carries the
+ * uncommitted changes other sessions have in the tree and refuses if one would be overwritten.
+ * Returns the number of duplicate commits dropped, or 0 when it did nothing.
+ */
+export async function dropUpstreamDuplicates(dir, exec) {
+  const { stdout } = await exec('git', ['-C', dir, 'cherry', '@{u}', 'HEAD']);
+  const lines = String(stdout).split('\n').filter(Boolean);
+  if (!lines.length || lines.some(l => !l.startsWith('- '))) return 0;
+  await exec('git', ['-C', dir, 'reset', '-q', '--keep', '@{u}']);
+  return lines.length;
+}

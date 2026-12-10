@@ -20,3 +20,56 @@ test('a long message is capped', () => {
   assert.equal(msg.length, 100);
   assert.ok(msg.endsWith('…'));
 });
+
+import { dropUpstreamDuplicates } from '../src/pullfail.js';
+import { execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const exec = promisify(execFile);
+
+// An origin, and a clone of it with one commit pushed.
+function setup() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pullfail-'));
+  const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', ...a]).toString();
+  const origin = path.join(root, 'origin.git');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
+  const clone = path.join(root, 'clone');
+  execFileSync('git', ['clone', '-q', origin, clone]);
+  fs.writeFileSync(path.join(clone, 'a'), '1\n');
+  git(clone, 'add', 'a'); git(clone, 'commit', '-qm', 'base'); git(clone, 'push', '-q', 'origin', 'main');
+  const side = path.join(root, 'side');
+  return { clone, side, git };
+}
+
+test('a branch whose commits were pushed as cherry-picked copies is moved to upstream, keeping the dirty tree', async () => {
+  const { clone, side, git } = setup();
+  fs.writeFileSync(path.join(clone, 'b'), 'x\n');
+  git(clone, 'add', 'b'); git(clone, 'commit', '-qm', 'feature');
+  git(clone, 'worktree', 'add', '-q', '--detach', side, 'origin/main');
+  // The copy is made seconds later, so it gets its own hash, as a real cherry-pick does.
+  execFileSync('git', ['-C', side, '-c', 'user.name=t', '-c', 'user.email=t@t', 'cherry-pick', 'main'],
+    { env: { ...process.env, GIT_COMMITTER_DATE: '2030-01-01T00:00:00Z' } });
+  git(side, 'push', '-q', 'origin', 'HEAD:main');
+  git(clone, 'fetch', '-q');
+  assert.notEqual(git(clone, 'rev-parse', 'HEAD'), git(clone, 'rev-parse', 'origin/main'));
+  fs.writeFileSync(path.join(clone, 'a'), 'dirty\n');
+  assert.equal(await dropUpstreamDuplicates(clone, exec), 1);
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), git(clone, 'rev-parse', 'origin/main'));
+  assert.equal(fs.readFileSync(path.join(clone, 'a'), 'utf8'), 'dirty\n');
+});
+
+test('a branch with a commit of its own is left alone', async () => {
+  const { clone, side, git } = setup();
+  fs.writeFileSync(path.join(clone, 'c'), 'mine\n');
+  git(clone, 'add', 'c'); git(clone, 'commit', '-qm', 'unique');
+  git(clone, 'worktree', 'add', '-q', '--detach', side, 'origin/main');
+  fs.writeFileSync(path.join(side, 'd'), 'theirs\n');
+  git(side, 'add', 'd'); git(side, 'commit', '-qm', 'theirs'); git(side, 'push', '-q', 'origin', 'HEAD:main');
+  git(clone, 'fetch', '-q');
+  const before = git(clone, 'rev-parse', 'HEAD');
+  assert.equal(await dropUpstreamDuplicates(clone, exec), 0);
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
+});

@@ -21,7 +21,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { pullFailure } from './pullfail.js';
+import { pullFailure, dropUpstreamDuplicates } from './pullfail.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config } from './config.js';
@@ -88,6 +88,15 @@ async function pull(dir) {
     return null;
   } catch (e) {
     const msg = pullFailure(e);
+    try {
+      const dropped = await dropUpstreamDuplicates(dir, exec);
+      if (dropped) {
+        console.warn(`[commands] ${dir} held ${dropped} local commit(s) already upstream under other hashes (pushed from a side worktree); moved the branch to its upstream`);
+        return null;
+      }
+    } catch (e2) {
+      console.warn(`[commands] duplicate check failed in ${dir}: ${pullFailure(e2)}`);
+    }
     console.warn(`[commands] pull failed in ${dir}: ${msg}`);
     return `NOTE: this checkout could not be fast-forwarded (${msg}). Check git status and reconcile with origin before making changes.`;
   }
