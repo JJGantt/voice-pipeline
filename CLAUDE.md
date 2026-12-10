@@ -555,19 +555,20 @@ each tick: bind each running row to its process (`pid`) and that process's curre
 close a row whose process has exited, adopt any process no row owns, publish the last completed turn
 and the last turn boundary (`active_at`), mirror the tail, and run the idle reaper.
 
-**The idle reaper (`idle.js`) parks a session the Mac only HOSTED** — dispatched (from the watch, the
-phone, the responder) and never typed into at the keyboard — once it has been idle 30 minutes
-(`IDLE_PARK_MS`), with its mirror complete and no Bash tool still running under it: a child whose command
+**The idle reaper (`idle.js`) parks every session running headless in tmux** once it has been idle 30
+minutes (`IDLE_PARK_MS`), with its mirror complete and no Bash tool still running under it: a child whose command
 line sources `shell-snapshots/snapshot-` (`hasCommand`). Any shell child is not the test, because Claude Code keeps
-a `/bin/sh` wrapping `git fsmonitor--daemon` under every session, which would keep every one resident. A session typed
-into at the Mac, or opened there by hand (`origin = adopted`), is never parked; the user closes it. The
-transcript records a keyboard prompt and a pasted-in one identically, so the orchestrator
-fingerprints every prompt it sends (`remote_inputs`, written BEFORE sending) and a human prompt
-matching none of them stamps `touched_at`, which is never cleared and survives a resume he asked to
-SEE (`show`). A resume in the background (a follow-up or a handoff's result arriving for a parked
-session) starts the new row without it, so the session parks again once idle. Remote
-Control input from the Claude app is indistinguishable from the keyboard and counts as it, which
-errs toward keeping a session. Ticks never overlap: parking takes seconds per session, and an
+a `/bin/sh` wrapping `git fsmonitor--daemon` under every session, which would keep every one resident. Parking
+keeps the whole conversation, and a follow-up resumes it. A tmux session has no keyboard, so nothing marks one as
+the user's: `touched_at` is not consulted for it, and is unreliable there anyway, because a resume this process
+starts can show its process before its row and be adopted as a resume by hand.
+
+A session on the Mac's screen (its parent is not the tmux server: `session_window` show, or one opened by hand)
+is parked by the same rule unless it is the user's: opened there (`origin = adopted`) or typed into. The
+transcript records a keyboard prompt and a pasted-in one identically, so the orchestrator fingerprints every
+prompt it sends (`remote_inputs`, written BEFORE sending) and a human prompt matching none of them stamps
+`touched_at`, which is never cleared. Remote Control input from the Claude app is indistinguishable from the
+keyboard and counts as it. Ticks never overlap: parking takes seconds per session, and an
 overlapping tick acting on rows read before the first wrote anything would park a session the first
 had just found typed into.
 

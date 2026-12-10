@@ -135,6 +135,28 @@ export function hasCommand(psOut, pid) {
   });
 }
 
+/** Whether a process table (`ps -Ao pid=,ppid=,command=` lines) shows `pid`'s parent is a tmux server. */
+export function parentIsTmux(psOut, pid) {
+  const rows = new Map();
+  for (const l of psOut.split('\n')) {
+    const m = l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    if (m) rows.set(Number(m[1]), { ppid: Number(m[2]), cmd: m[3] });
+  }
+  const parent = rows.get(rows.get(pid)?.ppid);
+  return !!parent && /(^|\/)tmux\b/.test(parent.cmd);
+}
+
+async function inTmux(pid) {
+  try {
+    const { stdout } = await exec('ps', ['-Ao', 'pid=,ppid=,command='], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+    return parentIsTmux(stdout, pid);
+  } catch (e) {
+    // Unknown is treated as on screen: never park on a guess.
+    console.warn('[idle] ps for the parent of %s failed:', pid, e.message);
+    return false;
+  }
+}
+
 async function runningCommand(pid) {
   try {
     const { stdout } = await exec('ps', ['-Ao', 'pid=,ppid=,command='], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
@@ -163,17 +185,22 @@ export function idleSince(row) {
  */
 export async function reapIdle(row, proc, transcriptBytes) {
   if (!proc || row.status !== 'resident') return false;
-  // A session opened by hand at the Mac is the user's by definition.
-  if (row.origin === 'adopted') return false;
-  if (row.touched_at || touchedIds.has(row.id)) return false;
-
-  const touched = keyboardPromptAt(row);
-  if (touched) {
-    touchedIds.add(row.id);
-    row.touched_at = touched;
-    await patchDeskSession(row.id, { touched_at: touched });
-    console.log(`[idle] ${row.id} was typed into at the Mac — kept until he closes it`);
-    return false;
+  // Only a session on the Mac's screen can be the user's: one running headless in tmux has no keyboard,
+  // whatever its row says, so it parks once idle. touched_at on a tmux row is unreliable anyway (a resume
+  // this process started is adopted as a resume by hand when its process shows before its row).
+  const shown = !(await inTmux(proc.pid));
+  if (shown) {
+    // A session opened by hand at the Mac is the user's by definition.
+    if (row.origin === 'adopted') return false;
+    if (row.touched_at || touchedIds.has(row.id)) return false;
+    const touched = keyboardPromptAt(row);
+    if (touched) {
+      touchedIds.add(row.id);
+      row.touched_at = touched;
+      await patchDeskSession(row.id, { touched_at: touched });
+      console.log(`[idle] ${row.id} was typed into at the Mac — kept until he closes it`);
+      return false;
+    }
   }
 
   if (proc.busy !== false || proc.waiting) return false;
@@ -192,6 +219,6 @@ export async function reapIdle(row, proc, transcriptBytes) {
   await patchDeskSession(row.id, { status, ended: new Date().toISOString(), working: false });
   row.status = status;
   scanned.delete(row.id);
-  console.log(`[idle] parked ${row.id} (${row.label || row.repo}) — idle ${Math.round(idleFor / 60000)}m, never used at the Mac`);
+  console.log(`[idle] parked ${row.id} (${row.label || row.repo}) — idle ${Math.round(idleFor / 60000)}m${shown ? ', never used at the Mac' : ', in the background'}`);
   return true;
 }

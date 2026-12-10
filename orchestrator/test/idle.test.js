@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { idleSince, hasCommand } from '../src/idle.js';
+import { idleSince, hasCommand, parentIsTmux } from '../src/idle.js';
 
 test('a resumed row is idle from its own start, not from the inherited last turn', () => {
   const row = { started: '2026-12-09T23:32:55Z', active_at: '2026-12-09T01:57:26Z' };
@@ -36,4 +36,18 @@ test("Claude Code's own git fsmonitor wrapper and tool servers are not a running
     '  203   201 /bin/sh -c source /Users/j/.claude/shell-snapshots/snapshot-zsh-1-abc.sh',
   ].join('\n');
   assert.equal(hasCommand(ps, 100), false);
+});
+
+test('a session whose parent is the tmux server runs in the background', () => {
+  const ps = [
+    '   50     1 tmux -u -L desk -f /Users/j/repos/voice-pipeline/orchestrator/tmux.conf',
+    '  100    50 /Users/j/.local/bin/claude --model opus',
+    '   60     1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal',
+    '   61    60 login -pf j',
+    '   62    61 -zsh',
+    '  200    62 /Users/j/.local/bin/claude --resume abc',
+  ].join('\n');
+  assert.equal(parentIsTmux(ps, 100), true);
+  assert.equal(parentIsTmux(ps, 200), false, 'a session in a Terminal window is on screen');
+  assert.equal(parentIsTmux(ps, 999), false, 'an unknown process is never judged in the background');
 });
