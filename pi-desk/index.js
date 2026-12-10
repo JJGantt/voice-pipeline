@@ -523,6 +523,8 @@ function hostStats(residentCount) {
 
 let lastResidentCount = null;   // set by reconcileSessions, read by the next heartbeat
 
+// The next beat (PRESENCE_MS later) writes the row again, so one failed write heals itself.
+const heartbeatStreak = streak('[pi-desk] heartbeat', { failures: 2 });
 async function heartbeat() {
   try {
     await sb('worker_presence?on_conflict=worker', {
@@ -534,7 +536,8 @@ async function heartbeat() {
                               info: { ...hostStats(lastResidentCount), codex: codexReady(),
                                       ...(FLY ? {} : { login_expires_at: loginExpiresAt() }) } }]),
     });
-  } catch (e) { console.error('[pi-desk] heartbeat:', e.message); }
+    heartbeatStreak.ok();
+  } catch (e) { heartbeatStreak.fail(e); }
 }
 
 // ---- live sessions --------------------------------------------------------
@@ -1610,6 +1613,8 @@ async function sweepRetention() {
  * be in flight. What it finds goes to Fly (sendToFly) rather than being dropped.
  */
 const CLAIM_STALE_S = Number(process.env.CLAIM_STALE_S || 900);
+// Re-run every five minutes, and a stale claim is still stale on the next run.
+const claimSweepStreak = streak('[pi-desk] sweep claims', { failures: 2 });
 async function sweepAbandonedClaims() {
   try {
     const cutoff = new Date(Date.now() - CLAIM_STALE_S * 1000).toISOString();
@@ -1617,7 +1622,8 @@ async function sweepAbandonedClaims() {
     for (const cmd of rows || []) {
       await sendToFly(cmd, `abandoned — claimed by ${WORKER} and never finished`, 'error');
     }
-  } catch (e) { console.error('[pi-desk] sweep claims:', e.message); }
+    claimSweepStreak.ok();
+  } catch (e) { claimSweepStreak.fail(e); }
 }
 
 // ---- Fly: asleep unless there is work --------------------------------------
