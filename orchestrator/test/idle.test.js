@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { idleSince } from '../src/idle.js';
+import { idleSince, hasCommand } from '../src/idle.js';
 
 test('a resumed row is idle from its own start, not from the inherited last turn', () => {
   const row = { started: '2026-12-09T23:32:55Z', active_at: '2026-12-09T01:57:26Z' };
@@ -18,4 +18,22 @@ test('a row with no turn yet is idle from its start', () => {
 
 test('a row with neither time is never judged idle', () => {
   assert.equal(Date.now() - idleSince({}) >= 1, false);
+});
+
+test('a Bash-tool shell under the session counts as a running command', () => {
+  const ps = [
+    '  200   100 /bin/zsh -c source /Users/j/.claude/shell-snapshots/snapshot-zsh-1-abc.sh 2>/dev/null || true && eval \'sleep 60\'',
+    '  300   999 /bin/zsh -c source /Users/j/.claude/shell-snapshots/snapshot-zsh-1-abc.sh && eval \'ls\'',
+  ].join('\n');
+  assert.equal(hasCommand(ps, 100), true);
+  assert.equal(hasCommand(ps, 101), false);
+});
+
+test("Claude Code's own git fsmonitor wrapper and tool servers are not a running command", () => {
+  const ps = [
+    '  201   100 /bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh /usr/bin/git -c x=y fsmonitor--daemon run',
+    '  202   100 node /Users/j/repos/data-layer/dist/mcp.js',
+    '  203   201 /bin/sh -c source /Users/j/.claude/shell-snapshots/snapshot-zsh-1-abc.sh',
+  ].join('\n');
+  assert.equal(hasCommand(ps, 100), false);
 });

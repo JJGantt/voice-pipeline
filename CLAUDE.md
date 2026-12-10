@@ -557,7 +557,9 @@ and the last turn boundary (`active_at`), mirror the tail, and run the idle reap
 
 **The idle reaper (`idle.js`) parks a session the Mac only HOSTED** — dispatched (from the watch, the
 phone, the responder) and never typed into at the keyboard — once it has been idle 30 minutes
-(`IDLE_PARK_MS`), with its mirror complete and no Bash tool still running under it. A session typed
+(`IDLE_PARK_MS`), with its mirror complete and no Bash tool still running under it: a child whose command
+line sources `shell-snapshots/snapshot-` (`hasCommand`). Any shell child is not the test, because Claude Code keeps
+a `/bin/sh` wrapping `git fsmonitor--daemon` under every session, which would keep every one resident. A session typed
 into at the Mac, or opened there by hand (`origin = adopted`), is never parked; the user closes it. The
 transcript records a keyboard prompt and a pasted-in one identically, so the orchestrator
 fingerprints every prompt it sends (`remote_inputs`, written BEFORE sending) and a human prompt

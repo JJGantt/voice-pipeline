@@ -121,14 +121,24 @@ function keyboardPromptAt(row) {
   return null;
 }
 
-/** Whether `pid` has a shell child — a Bash tool call still running, often one sent to the background. */
+/**
+ * Whether a process table (`ps -Ao pid=,ppid=,command=` lines) shows `pid` running a Bash-tool command,
+ * often one sent to the background. A tool shell's command line sources the session's shell snapshot
+ * (`~/.claude/shell-snapshots/snapshot-…`), the rule pi-desk/commands.js uses. A bare shell child is not
+ * enough: Claude Code keeps a `/bin/sh` wrapper around a `git fsmonitor--daemon` under every session for
+ * its whole life, and counting that kept every session on the Mac from ever being parked.
+ */
+export function hasCommand(psOut, pid) {
+  return psOut.split('\n').some((l) => {
+    const m = l.trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    return m && Number(m[2]) === pid && m[3].includes('shell-snapshots/snapshot-');
+  });
+}
+
 async function runningCommand(pid) {
   try {
-    const { stdout } = await exec('ps', ['-Ao', 'ppid=,comm='], { timeout: 10000 });
-    return stdout.split('\n').some((l) => {
-      const [ppid, comm] = l.trim().split(/\s+/, 2);
-      return Number(ppid) === pid && /(^|\/)-?(zsh|bash|sh)$/.test(comm || '');
-    });
+    const { stdout } = await exec('ps', ['-Ao', 'pid=,ppid=,command='], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
+    return hasCommand(stdout, pid);
   } catch (e) {
     // Unknown is treated as busy: never park on a guess.
     console.warn('[idle] ps for the shells under %s failed:', pid, e.message);
