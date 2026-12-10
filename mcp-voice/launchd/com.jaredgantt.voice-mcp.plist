@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.jaredgantt.voice-mcp</string>
+  <!-- The one voice MCP every session on this Mac shares, over HTTP on 127.0.0.1:27195; README § Shared server. -->
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/node</string>
+    <string>/Users/jaredgantt/repos/voice-pipeline/mcp-voice/src/http.js</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/jaredgantt/repos/voice-pipeline/mcp-voice</string>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>2</integer>
+  <key>StandardOutPath</key><string>/Users/jaredgantt/Library/Logs/voice-mcp.log</string>
+  <key>StandardErrorPath</key><string>/Users/jaredgantt/Library/Logs/voice-mcp.log</string>
+</dict>
+</plist>

@@ -29,3 +29,6 @@ orchestrator/node_modules/
 # test venv (pytest + the worker/server deps), built by the README recipe
 .venv-test/
 .DS_Store
+
+# the shared voice MCP server's token and Supabase key (mcp-voice/README § Shared server)
+mcp-voice/.env

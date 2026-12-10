@@ -44,7 +44,8 @@ listener and pi-audio `log_error`, in the Node hosts `console.error`. A failure 
 already handling is a warning (`console.warn`, `logging` WARNING, the listener's `log_warning`), which the
 responder counts as an occurrence; `log` / `console.log` / `.catch(() => {})` are invisible to it. The Fly
 session host reports errors but sends no heartbeat, because it sleeps whenever nothing runs; the MCP
-servers do not beat either, because each lives only as long as its session.
+servers' stdio copies do not beat either, because each lives only as long as its worker; the
+shared `voice` MCP server (`mcp-voice/src/http.js`) does.
 
 ## The worker bills the API in two cases: the subscription's usage limit, and the fast route
 
