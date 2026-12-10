@@ -77,7 +77,7 @@ import { watchTable } from '../orchestrator/src/realtime.js';
 import { missedByChannel } from './heard.js';
 import { streak } from '../orchestrator/src/streak.js';
 import { startLive } from '../orchestrator/src/live.js';
-import { pullFailure } from '../orchestrator/src/pullfail.js';
+import { pullFailure, dropUpstreamDuplicates } from '../orchestrator/src/pullfail.js';
 
 // Errors go to the ops responder (health/responder) through a copy of its reporter, as does the beat from
 // the reconcile tick below. The Fly host sleeps whenever nothing runs, so it sends no beat: its silence
@@ -871,6 +871,15 @@ async function ensureRepo(name) {
     // Diverged or dirty. Launch anyway, but say so in the prompt — a session that knows its checkout
     // is behind can deal with it; one that doesn't will quietly build on the wrong base.
     const msg = pullFailure(e);
+    try {
+      const dropped = await dropUpstreamDuplicates(dir, exec);
+      if (dropped) {
+        console.warn(`[pi-desk] ${name} held ${dropped} local commit(s) already upstream under other hashes (pushed from a side worktree); moved the branch to its upstream`);
+        return { dir, warning: null };
+      }
+    } catch (e2) {
+      console.error(`[pi-desk] duplicate check failed in ${name}: ${pullFailure(e2)}`);
+    }
     console.error(`[pi-desk] pull failed in ${name}: ${msg}`);
     return { dir, warning: `NOTE: this checkout could not be fast-forwarded (${msg}). Check git status and reconcile with origin before making changes.` };
   }
