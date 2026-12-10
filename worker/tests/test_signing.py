@@ -112,6 +112,7 @@ def test_a_row_changed_between_the_check_and_the_claim_is_refused(load, monkeypa
 
 def test_not_enforced_an_unsigned_request_still_runs_and_is_logged(load, monkeypatch):
     h = load()
+    h.setall("ENFORCE", False)
     lines = []
     monkeypatch.setattr(sys.modules["voice_worker.signing"], "log", lines.append)
     row = pending(h, token=None)

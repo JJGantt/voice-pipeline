@@ -12,7 +12,7 @@ COLUMNS = "id,token,status," + ",".join(voicesign.COVERED)
 
 # On: a refused row is taken (so no other worker acts on it either), ended as an error, and reported.
 # Off, a row that would be refused is only logged and still runs; that is for rolling out a new writer.
-ENFORCE = False
+ENFORCE = True
 
 _noted: set = set()
 
