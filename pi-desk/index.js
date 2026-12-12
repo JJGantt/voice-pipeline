@@ -206,7 +206,9 @@ function shortfall(residents) {
  * kill a request before it answered.
  */
 async function residentsNow() {
-  const live = (await liveSessions()).filter((l) => l.alive);
+  // A tmux that cannot be read says nothing about room here, so the launch goes to the next machine.
+  const live = (await liveSessions().catch((e) => { throw new Reroute(`cannot read tmux here: ${e.message}`); }))
+    .filter((l) => l.alive);
   if (!live.length) return [];
   const rows = await sb(`desk_sessions?worker=eq.${WORKER}&select=id,working,active_at`).catch((e) => {
     console.warn('[pi-desk] reading resident rows (every session counts as working):', e.message);

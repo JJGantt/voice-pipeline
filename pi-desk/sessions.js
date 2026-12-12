@@ -19,6 +19,7 @@ import { expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { stopTurn } from '../orchestrator/src/interrupt.js';
 import { removeSessionCgroup } from './cgroups.js';
 import { loadTmuxBuffer } from '../orchestrator/src/tmux.js';
+import { listHubSessions } from './tmuxlist.js';
 
 const exec = promisify(execFile);
 
@@ -40,22 +41,8 @@ export function awaitPaneSession(pane, timeoutMs = 15000) {
 
 /** tmux sessions this daemon owns, whether an agent process is actually inside each, and which agent. */
 export async function liveSessions() {
-  let names = [];
-  try {
-    // session_created is the ONE authoritative start time. The database row's `started` is not: a row
-    // can be deleted and recreated, which resets it to now and then wrongly excludes the session's own
-    // (older) transcript from adoption. tmux knows when the session actually began.
-    // Space-separated, not tab: tmux 3.3 (Debian bookworm, the Fly image) prints a tab in a format as
-    // `_`, which glued the two fields into one name. Neither field can contain a space.
-    const { stdout } = await exec('tmux', ['list-sessions', '-F', '#{session_name} #{session_created}'], { timeout: 10000 });
-    names = stdout.split('\n').map((l) => l.trim()).filter(Boolean)
-      .map((l) => { const [n, c] = l.split(' '); return { n, created: Number(c) * 1000 || 0 }; })
-      .filter((x) => x.n.startsWith('hub-'));
-  } catch (e) {
-    // No server running is a valid state, not an error.
-    if (!/no server running|error connecting/i.test(String(e.stderr || ''))) console.error('[pi-desk] tmux list-sessions failed:', e.message);
-    return [];
-  }
+  // Throws when tmux cannot be read: callers must not take a failed read for an empty machine.
+  const names = await listHubSessions(exec);
 
   const out = [];
   for (const { n: name, created } of names) {
