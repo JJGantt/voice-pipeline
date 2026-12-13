@@ -128,6 +128,14 @@ export function awaitTranscript(transcriptPath, timeoutMs = 30000) {
  * yet on a session that has never had a turn), and the timeout only bounds how long a message that never
  * submits is waited for. It compares JSON-encoded text because that is how the record stores it.
  */
+/**
+ * How long the Mac's `deliver` waits for the transcript to take a typed follow-up. Claude Code writes the
+ * record within a second normally, but on a Mac starved of disk and swap it has come 8.5-10.6 s after the
+ * keys, and a delivered message reported as refused shows the phone a 409 and invites a resend. Under the
+ * hub's and data-layer's 20 s CONFIRM_MS, so a slow verdict is still a verdict and not a failover.
+ */
+export const DELIVER_CONFIRM_MS = 15000;
+
 export function awaitSubmitted(transcriptPath, from, expect, timeoutMs = 8000) {
   const firstLine = String(expect).trim().split(/\r\n|\r|\n/)[0].slice(0, 60);
   const needle = JSON.stringify(firstLine).slice(1, -1);

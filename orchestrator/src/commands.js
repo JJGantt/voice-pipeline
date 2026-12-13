@@ -51,7 +51,7 @@ import { openFreshTab, openCodexTab, sendToTty, closeTabForTty, noteStarted, int
 import { stopTurn } from './interrupt.js';
 import { tmuxNameForTty } from './tmux.js';
 import { isIncident } from './incident.js';
-import { withAttachments, transcriptSize, awaitSubmitted } from './handoff.js';
+import { withAttachments, transcriptSize, awaitSubmitted, DELIVER_CONFIRM_MS } from './handoff.js';
 import { expectPrompt } from './sessionWatch.js';
 import { mirrorUp, mirrorDown, mirrorHas } from './mirror.js';
 import { fingerprint, noteRemoteInput } from './idle.js';
@@ -140,7 +140,7 @@ async function deliver(row, text, { expect = null, cmd = null } = {}) {
   await noteRemoteInput(row, text).catch((e) => console.error('[commands] note remote input:', e.message));
   const line = await sendToTty(row.tty, text);
   if (!tpath) return `sent ${text.length} chars to ${row.tty} (unconfirmed: no transcript bound yet)`;
-  if (!(await awaitSubmitted(tpath, from, expect || line))) {
+  if (!(await awaitSubmitted(tpath, from, expect || line, DELIVER_CONFIRM_MS))) {
     throw new Error(`typed into ${row.tty} but it never reached the transcript — likely sitting unsent in the composer`);
   }
   return `sent ${text.length} chars to ${row.tty}`;

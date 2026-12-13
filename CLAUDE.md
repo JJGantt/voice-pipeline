@@ -510,7 +510,9 @@ they confirm it is one contract, in `orchestrator/src/handoff.js`:
 - **"Sent" is reported only once the transcript has it** (`awaitSubmitted`). Claude Code writes a
   `user` record at once when idle, and a `queue-operation` enqueue carrying the text at once when a turn
   is running — a busy session queues a typed message just as it does one from Remote Control, so there is
-  nothing to wait for. Unconfirmed after 8s, the Pi presses Enter once more (the Mac does not); an
+  nothing to wait for. Unconfirmed after 8s, the Pi presses Enter once more and waits 8s again; the Mac
+  presses nothing and waits 15s (`DELIVER_CONFIRM_MS`, under the hub's 20s verdict wait), because on a
+  disk- and swap-starved Mac the record has come 10s after the keys. An
   unconfirmed command fails and is dead-lettered with the user's words. Typing reports nothing on its own —
   text can sit unsent in the composer, or vanish, while the call that typed it succeeds.
 - **A follow-up to a session on a permission prompt is held, not typed.** The keys would go to the

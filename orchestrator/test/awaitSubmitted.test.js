@@ -1,0 +1,39 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { awaitSubmitted, DELIVER_CONFIRM_MS } from '../src/handoff.js';
+
+const tmp = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'submitted-'));
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, '{"type":"assistant"}\n');
+  return file;
+};
+const record = (text) => JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n';
+
+test('a record written after the keys, inside the bound, counts as submitted', async () => {
+  const file = tmp();
+  const from = fs.statSync(file).size;
+  setTimeout(() => fs.appendFileSync(file, record('photos over "christmas"\nsecond line')), 300);
+  assert.equal(await awaitSubmitted(file, from, 'photos over "christmas"\nsecond line', 3000), true);
+});
+
+test('a record that never comes is not submitted once the bound passes', async () => {
+  const file = tmp();
+  const from = fs.statSync(file).size;
+  fs.appendFileSync(file, record('something else'));
+  assert.equal(await awaitSubmitted(file, from, 'my words', 400), false);
+});
+
+test('text already in the transcript before the keys does not count', async () => {
+  const file = tmp();
+  fs.appendFileSync(file, record('my words'));
+  assert.equal(await awaitSubmitted(file, fs.statSync(file).size, 'my words', 300), false);
+});
+
+test("the Mac's bound covers the slow records seen and stays under the hub's 20 s verdict wait", () => {
+  assert.ok(DELIVER_CONFIRM_MS > 10600, 'records have come 10.6 s after the keys on a starved Mac');
+  assert.ok(DELIVER_CONFIRM_MS < 20000, 'the hub and data-layer fail over after 20 s of silence');
+});
