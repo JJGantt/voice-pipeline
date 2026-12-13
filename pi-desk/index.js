@@ -41,7 +41,7 @@ import { withAttachments, sweepStashedPrompts } from '../orchestrator/src/handof
 import { loginExpiresAt } from '../orchestrator/src/login.js';
 // Which conversation a process is in, from Claude Code's own record — shared with the Mac, which
 // reads the same files for the same reason.
-import { sessionOf, backgroundOf } from '../orchestrator/src/discover.js';
+import { sessionOf, backgroundOf, backgroundHolds } from '../orchestrator/src/discover.js';
 // The same, for a Codex session (`agent = 'codex'`): its conversation is the rollout its process holds open.
 import { codexSessionOf, codexReady } from '../orchestrator/src/codex.js';
 import { sweepScratch } from './scratch.js';
@@ -798,7 +798,9 @@ async function reconcileSessions() {
  *
  * Two things are deliberately never reaped:
  *   · a `working` session — a turn is in flight, and cutting it can leave a repo half-edited. Nor one
- *     with a background agent or shell still running, whose transcript goes quiet while that work goes on.
+ *     with a background agent or shell still running, whose transcript goes quiet while that work goes on,
+ *     until it has been quiet BACKGROUND_HUNG_MS (discover.js): past that the work is hung (a loop
+ *     waiting on a file nothing will write) and the session is reaped with a warning.
  *   · a session younger than the cutoff by tmux's clock — `lastActivity` is 0 until the transcript's
  *     first line lands, so a freshly launched session looks maximally idle and would be killed on
  *     the tick after it started.
@@ -810,8 +812,10 @@ async function reapIdleSessions(residents) {
   for (const r of residents) {
     const quiet = (r.lastActivity || 0) < cutoff;
     const old = (r.created || 0) < cutoff;             // never judge a session younger than the cutoff
-    if (r.working || r.background || !quiet || !old) { kept.push(r); continue; }
-    const idleMin = Math.round((Date.now() - (r.lastActivity || r.created || 0)) / 60000);
+    const idleMs = Date.now() - (r.lastActivity || r.created || 0);
+    if (r.working || !quiet || !old || (r.background && backgroundHolds(idleMs))) { kept.push(r); continue; }
+    const idleMin = Math.round(idleMs / 60000);
+    if (r.background) console.warn(`[pi-desk] reaping ${r.name} with background work still running after ${Math.round(idleMs / 3600000)}h quiet (hung)`);
     console.log(`[pi-desk] reaping ${r.name}: idle ${idleMin}m (limit ${Math.round(IDLE_MAX_S / 60)}m)`);
     await park(r.name);
   }

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { backgroundAgents, backgroundOf, shellCommand } from '../src/discover.js';
+import { backgroundAgents, backgroundOf, shellCommand, backgroundHolds, BACKGROUND_HUNG_MS } from '../src/discover.js';
 
 function conversation(agents) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bg-'));
@@ -60,4 +60,17 @@ test('shellCommand reads the command out of the wrapper Claude Code runs it in',
   const heredoc = `/bin/zsh -c source /x.sh && eval 'python3 - <<'"'"'EOF'"'"'\\012print(1)\\012EOF' && pwd -P >| /tmp/claude-ab-cwd`;
   assert.equal(shellCommand(heredoc), "python3 - <<'EOF'\nprint(1)\nEOF");
   assert.equal(shellCommand('node /x/mcp.js'), null);
+});
+
+test('background work keeps an idle session resident only until it has been quiet long enough to be hung', () => {
+  assert.equal(backgroundHolds(0), true);
+  assert.equal(backgroundHolds(60 * 60 * 1000), true, 'an hour-long job is still real work');
+  assert.equal(backgroundHolds(BACKGROUND_HUNG_MS - 1), true);
+  assert.equal(backgroundHolds(BACKGROUND_HUNG_MS), false);
+  assert.equal(backgroundHolds(36 * 3600 * 1000), false, 'a loop polling for a file nothing will write');
+  assert.equal(backgroundHolds(NaN), true, 'an unknown idle time never parks');
+});
+
+test('the hung limit sits well past the idle reapers own limits', () => {
+  assert.ok(BACKGROUND_HUNG_MS >= 4 * 3600 * 1000);
 });

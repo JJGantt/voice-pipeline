@@ -184,6 +184,22 @@ function describe(cmd, transcriptPath) {
 }
 
 /**
+ * How long background work may keep an otherwise idle session resident. The idle reapers (pi-desk on
+ * the Pi and Fly, idle.js on the Mac) never park a session with a background shell or agent running,
+ * because parking kills that work. But a shell can wait for something that never comes: an `until`
+ * loop on a file a killed process was to write keeps polling forever, and the session it pins holds
+ * ~300MB on the Pi until someone notices. Real background work ends, and its end writes to the
+ * transcript; a session quiet this long with work still "running" is treated as hung and parked anyway
+ * (its conversation is kept, so a follow-up resumes it).
+ */
+export const BACKGROUND_HUNG_MS = Number(process.env.BACKGROUND_HUNG_MS || 6 * 3600 * 1000);
+
+/** Whether background work should still keep a session resident after `idleForMs` of quiet. */
+export function backgroundHolds(idleForMs) {
+  return !(idleForMs >= BACKGROUND_HUNG_MS);
+}
+
+/**
  * The background work a live process `proc` (sessionOf) has going — what every host publishes as
  * `desk_sessions.bg_agents`, `bg_shell` and `bg_shells`. A shell is named by the description its Bash
  * call gave it, else by its command's first line. Nothing for a Codex session, whose rollout records none.

@@ -559,7 +559,11 @@ and the last turn boundary (`active_at`), mirror the tail, and run the idle reap
 **The idle reaper (`idle.js`) parks every session running headless in tmux** once it has been idle 30
 minutes (`IDLE_PARK_MS`), with its mirror complete and no Bash tool still running under it: a child whose command
 line sources `shell-snapshots/snapshot-` (`hasCommand`). Any shell child is not the test, because Claude Code keeps
-a `/bin/sh` wrapping `git fsmonitor--daemon` under every session, which would keep every one resident. Parking
+a `/bin/sh` wrapping `git fsmonitor--daemon` under every session, which would keep every one resident. Background
+work (a Bash tool shell, a background shell or agent) holds a session only until it has been quiet
+`BACKGROUND_HUNG_MS` (6 h, discover.js): past that the work is treated as hung and the session is parked with a
+warning. pi-desk's reaper on the Pi and Fly uses the same limit. Without it, an `until` loop waiting on a file
+that nothing will ever write pins its session's ~300 MB on the Pi indefinitely. Parking
 keeps the whole conversation, and a follow-up resumes it. A tmux session has no keyboard, so nothing marks one as
 the user's: `touched_at` is not consulted for it, and is unreliable there anyway, because a resume this process
 starts can show its process before its row and be adopted as a resume by hand.

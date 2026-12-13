@@ -25,7 +25,7 @@ import { promisify } from 'node:util';
 import { patchDeskSession } from './supabase.js';
 import { closeTabForTty } from './applescript.js';
 import { codexPrompt } from './codex.js';
-import { backgroundOf } from './discover.js';
+import { backgroundOf, backgroundHolds } from './discover.js';
 
 const exec = promisify(execFile);
 
@@ -204,15 +204,20 @@ export async function reapIdle(row, proc, transcriptBytes) {
   }
 
   if (proc.busy !== false || proc.waiting) return false;
-  // A background agent or shell is still working for it; parking the session would kill that work.
-  const bg = await backgroundOf(proc, row.transcript_path);
-  if (bg.bg_shell || bg.bg_agents) return false;
   const idleFor = Date.now() - idleSince(row);
   if (!(idleFor >= IDLE_PARK_MS)) return false;
+  // A background agent or shell is still working for it; parking the session would kill that work,
+  // unless it has been quiet so long the work is hung (discover.js BACKGROUND_HUNG_MS).
+  const bg = await backgroundOf(proc, row.transcript_path);
+  const busyUnder = bg.bg_shell || bg.bg_agents || await runningCommand(proc.pid);
+  if (busyUnder && backgroundHolds(idleFor)) return false;
   // The mirror has to hold the whole conversation, or a resume on the other machine starts short.
   // (A Codex rollout is never mirrored, and resumes only here.)
   if (row.claude_session_id && row.agent !== 'codex' && (row.mirror_offset || 0) < transcriptBytes) return false;
-  if (await runningCommand(proc.pid)) return false;
+  if (busyUnder) {
+    console.warn(`[idle] parking ${row.id} with background work still running after ${Math.round(idleFor / 3600000)}h quiet (hung): ` +
+      `${(bg.bg_shells || []).concat(bg.bg_agents || []).join('; ') || 'a Bash tool shell'}`);
+  }
 
   await closeTabForTty(row.tty);
   const status = row.claude_session_id ? 'evicted' : 'ended';
