@@ -73,3 +73,30 @@ test('a branch with a commit of its own is left alone', async () => {
   assert.equal(await dropUpstreamDuplicates(clone, exec), 0);
   assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
 });
+
+import { syncCheckout } from '../src/pullfail.js';
+
+test('a checkout behind its upstream is fast-forwarded even when FETCH_HEAD lists two branches for merge', async () => {
+  const { clone, side, git } = setup();
+  git(clone, 'worktree', 'add', '-q', '--detach', side, 'origin/main');
+  fs.writeFileSync(path.join(side, 'e'), 'new\n');
+  git(side, 'add', 'e'); git(side, 'commit', '-qm', 'upstream'); git(side, 'push', '-q', 'origin', 'HEAD:main');
+  // What two interleaved fetches leave behind: pull --ff-only dies on this.
+  const head = git(clone, 'rev-parse', 'HEAD').trim();
+  fs.writeFileSync(path.join(clone, '.git', 'FETCH_HEAD'), `${head}\t\tbranch 'main' of x\n${head}\t\tbranch 'main' of x\n`);
+  await syncCheckout(clone, exec);
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), git(clone, 'rev-parse', 'origin/main'));
+  assert.ok(fs.existsSync(path.join(clone, 'e')));
+});
+
+test('a checkout that has diverged from its upstream is refused, not merged', async () => {
+  const { clone, side, git } = setup();
+  git(clone, 'worktree', 'add', '-q', '--detach', side, 'origin/main');
+  fs.writeFileSync(path.join(side, 'f'), 'theirs\n');
+  git(side, 'add', 'f'); git(side, 'commit', '-qm', 'theirs'); git(side, 'push', '-q', 'origin', 'HEAD:main');
+  fs.writeFileSync(path.join(clone, 'g'), 'mine\n');
+  git(clone, 'add', 'g'); git(clone, 'commit', '-qm', 'mine');
+  const before = git(clone, 'rev-parse', 'HEAD');
+  await assert.rejects(syncCheckout(clone, exec));
+  assert.equal(git(clone, 'rev-parse', 'HEAD'), before);
+});

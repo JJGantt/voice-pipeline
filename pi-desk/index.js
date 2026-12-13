@@ -77,7 +77,7 @@ import { watchTable } from '../orchestrator/src/realtime.js';
 import { missedByChannel } from './heard.js';
 import { streak } from '../orchestrator/src/streak.js';
 import { startLive } from '../orchestrator/src/live.js';
-import { pullFailure, dropUpstreamDuplicates } from '../orchestrator/src/pullfail.js';
+import { pullFailure, dropUpstreamDuplicates, syncCheckout } from '../orchestrator/src/pullfail.js';
 
 // Errors go to the ops responder (health/responder) through a copy of its reporter, as does the beat from
 // the reconcile tick below. The Fly host sleeps whenever nothing runs, so it sends no beat: its silence
@@ -870,8 +870,7 @@ async function ensureRepo(name) {
   // touched, and the failure mode of skipping it — writing code against a stale tree, then pushing —
   // is a conflict at best and silently reverted work at worst.
   try {
-    await exec('git', ['-C', dir, 'fetch', '--all', '--prune'], { timeout: 120000 });
-    await exec('git', ['-C', dir, 'pull', '--ff-only'], { timeout: 120000 });
+    await syncCheckout(dir, exec);
     return { dir, warning: null };
   } catch (e) {
     // Diverged or dirty. Launch anyway, but say so in the prompt — a session that knows its checkout

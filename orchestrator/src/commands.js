@@ -21,7 +21,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
-import { pullFailure, dropUpstreamDuplicates } from './pullfail.js';
+import { pullFailure, dropUpstreamDuplicates, syncCheckout } from './pullfail.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config } from './config.js';
@@ -83,8 +83,7 @@ let drainAgain = false;
  */
 async function pull(dir) {
   try {
-    await exec('git', ['-C', dir, 'fetch', '--all', '--prune'], { timeout: 120000 });
-    await exec('git', ['-C', dir, 'pull', '--ff-only'], { timeout: 120000 });
+    await syncCheckout(dir, exec);
     return null;
   } catch (e) {
     const msg = pullFailure(e);

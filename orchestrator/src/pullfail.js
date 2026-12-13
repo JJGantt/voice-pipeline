@@ -13,6 +13,20 @@ export function pullFailure(e, max = 500) {
 }
 
 /**
+ * Fetch every remote and fast-forward the checked-out branch to its upstream.
+ *
+ * The fast-forward is `merge --ff-only @{u}`, not `pull --ff-only`: pull merges whatever FETCH_HEAD
+ * lists, and FETCH_HEAD is one file shared by every process fetching in that checkout. Two fetches
+ * interleaving (a session's own `git pull` while a dispatch pulls before opening) leave it with two
+ * for-merge lines, and pull then dies with "Cannot fast-forward to multiple branches" on a checkout
+ * that is perfectly up to date. The upstream ref is written atomically and never has that problem.
+ */
+export async function syncCheckout(dir, exec, timeout = 120000) {
+  await exec('git', ['-C', dir, 'fetch', '--all', '--prune'], { timeout });
+  await exec('git', ['-C', dir, 'merge', '--ff-only', '-q', '@{u}'], { timeout });
+}
+
+/**
  * Heal a checkout whose only local commits are already upstream under other hashes.
  *
  * A session that pushes by cherry-picking its commit into a side worktree leaves the original on
