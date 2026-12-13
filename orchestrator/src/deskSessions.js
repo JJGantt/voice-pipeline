@@ -23,7 +23,7 @@ import { deskSession, deskSessionsFor, patchDeskSession, upsertDeskSession, resi
          insertCommand } from './supabase.js';
 import { movedTo, RESTARTED_MARKER } from './route.js';
 import { sweepStashedPrompts } from './handoff.js';
-import { liveClaudeSessions } from './discover.js';
+import { claudeProcesses } from './discover.js';
 import { mirrorUp, mirrorReset } from './mirror.js';
 import { readTail, turnBoundary, TEXT_MAX } from './transcripts.js';
 import { syncSessionWatch, watchTranscript, reportTurnEnd } from './sessionWatch.js';
@@ -101,6 +101,15 @@ const ms = (t) => (t ? new Date(t).getTime() : 0);
 function startedWith(row, p) {
   const t0 = ms(row.started);
   return p.startedAt >= t0 - START_SLACK_MS && p.startedAt <= t0 + LAUNCH_GRACE_S * 1000;
+}
+
+/**
+ * Whether a row with no process found is still coming up: a `claude` that started with it is on its
+ * tab but has not written its session record yet. Ending it then deletes a job that is about to start,
+ * and the same process is later adopted as a new, unnamed row (load ~100 on the Mac took 3.5 minutes).
+ */
+export function comingUp(row, starting) {
+  return (starting || []).some((p) => p.tty === row.tty && startedWith(row, p));
 }
 
 /** The process a running row belongs to, or null when it has exited. */
@@ -241,7 +250,7 @@ function realChanges(before, patch) {
   return out;
 }
 
-async function reconcile(row, proc, startup = false) {
+async function reconcile(row, proc, startup = false, starting = false) {
   const alive = !!proc;
   const ageS = (Date.now() - ms(row.started)) / 1000;
   // Snapshot BEFORE anything below mutates `row` — the rebind path and the close path both write back
@@ -362,7 +371,7 @@ async function reconcile(row, proc, startup = false) {
     }
   }
 
-  if (!alive && ageS > LAUNCH_GRACE_S) {
+  if (!alive && !starting && ageS > LAUNCH_GRACE_S) {
     // The two closed states say whether anything can be done about it, and nothing else:
     //   evicted — the transcript is known, so `claude --resume` brings the whole conversation back
     //             in a new tab. Exactly what the Pi means by it; a closed tab is not special.
@@ -508,7 +517,8 @@ async function tick() {
   listStreak.ok();
   // Codex sessions (`agent = 'codex'`) too, read from the rollout each holds open (codex.js). Only the
   // ones a row was written for: a `codex` opened by hand is not adopted.
-  const live = [...(await liveClaudeSessions()).map((p) => ({ ...p, agent: 'claude' })), ...liveCodexSessions()];
+  const procs = await claudeProcesses();
+  const live = [...procs.live.map((p) => ({ ...p, agent: 'claude' })), ...liveCodexSessions()];
   const byPid = new Map(live.map((p) => [p.pid, p]));
   const claimed = new Set();
   // Conversations another machine holds resident, for fencing: one read per tick.
@@ -530,7 +540,8 @@ async function tick() {
     }
     try {
       // A session another machine took over while this one was down is not resumed here on restart.
-      await reconcile(row, proc, startup && !elsewhere.has(row.claude_session_id));
+      const starting = !proc && (row.agent || 'claude') === 'claude' && comingUp(row, procs.starting);
+      await reconcile(row, proc, startup && !elsewhere.has(row.claude_session_id), starting);
       patchFailing.delete(row.id);
       if (row.status === 'resident' && proc) {
         let bytes = 0;

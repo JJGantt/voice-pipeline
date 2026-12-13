@@ -269,27 +269,39 @@ export function awaitNotWaiting(pid, timeoutMs) {
  * same record, and so would anything else headless, but nobody is sitting in it.
  */
 export async function liveClaudeSessions() {
+  return (await claudeProcesses()).live;
+}
+
+/**
+ * Every `claude` on a terminal, split by whether it has written its session record yet: `live` carries
+ * the record (conversation, status), `starting` is a process still coming up. A launch normally writes
+ * its record within a second, but on a machine under heavy load it has been measured taking minutes,
+ * and a row whose process is only `starting` is not a row whose process has exited.
+ */
+export async function claudeProcesses() {
   let stdout;
   // `comm` LAST: macOS truncates it to 16 characters when another column follows, which turned a
   // `claude` launched by full path (/Users/jaredgantt/.local/bin/claude) into "/Users/jaredgant" and
   // made that session invisible.
   try { ({ stdout } = await exec('ps', ['-Ao', 'pid=,tty=,lstart=,comm='], { timeout: 10000 })); }
-  catch (e) { console.warn('[discover] ps for claude processes failed:', e.message); return []; }
-  return stdout.split('\n').map((l) => l.trim()).filter(Boolean)
-    .map((l) => {
-      // lstart is five fields ("Wed Sep  9 16:02:54 2026"); comm is the rest of the line.
-      const m = l.match(/^(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+)$/);
-      if (!m) return null;
-      const [, pid, tty, lstart, comm] = m;
-      if (tty === '??' || tty === '?') return null;
-      if (comm.split('/').pop() !== 'claude') return null;
-      const startedAt = new Date(lstart).getTime();
-      if (!Number.isFinite(startedAt)) return null;
-      const s = sessionOf(pid);
-      return s ? { pid: Number(pid), tty: `/dev/${tty}`, startedAt, ...s } : null;
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.startedAt - b.startedAt);
+  catch (e) { console.warn('[discover] ps for claude processes failed:', e.message); return { live: [], starting: [] }; }
+  const live = [];
+  const starting = [];
+  for (const l of stdout.split('\n').map((x) => x.trim()).filter(Boolean)) {
+    // lstart is five fields ("Wed Sep  9 16:02:54 2026"); comm is the rest of the line.
+    const m = l.match(/^(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+)$/);
+    if (!m) continue;
+    const [, pid, tty, lstart, comm] = m;
+    if (tty === '??' || tty === '?') continue;
+    if (comm.split('/').pop() !== 'claude') continue;
+    const startedAt = new Date(lstart).getTime();
+    if (!Number.isFinite(startedAt)) continue;
+    const s = sessionOf(pid);
+    const p = { pid: Number(pid), tty: `/dev/${tty}`, startedAt };
+    if (s) live.push({ ...p, ...s }); else starting.push(p);
+  }
+  live.sort((a, b) => a.startedAt - b.startedAt);
+  return { live, starting };
 }
 
 /**
