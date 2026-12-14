@@ -8,7 +8,9 @@
 const NO_SERVER = /no server running|error connecting/i;
 
 /** `run(cmd, args, opts)` resolves `{ stdout }` or rejects like execFile; `warn` gets the first miss. */
-export async function listHubSessions(run, { retryMs = 1000, warn = console.warn } = {}) {
+// "No server running" is also what a LIVE server answers once its socket file is deleted, so before
+// believing it, `revive` (tmux.js reviveLostSocket) looks for one and makes it recreate the socket.
+export async function listHubSessions(run, { retryMs = 1000, warn = console.warn, revive = async () => [] } = {}) {
   let last;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -22,7 +24,10 @@ export async function listHubSessions(run, { retryMs = 1000, warn = console.warn
         .map((l) => { const [n, c] = l.split(' '); return { n, created: Number(c) * 1000 || 0 }; })
         .filter((x) => x.n.startsWith('hub-'));
     } catch (e) {
-      if (NO_SERVER.test(String(e.stderr || ''))) return [];
+      if (NO_SERVER.test(String(e.stderr || ''))) {
+        if (attempt === 0 && (await revive().catch(() => [])).length) continue;
+        return [];
+      }
       const how = e.killed ? ` (killed by ${e.signal || 'timeout'})` : '';
       if (attempt === 0) {
         warn(`[pi-desk] tmux list-sessions failed${how}, retrying: ${e.message}`);

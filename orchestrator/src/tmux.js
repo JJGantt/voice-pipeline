@@ -22,8 +22,65 @@ export const SOCKET = 'desk';
 const env = { ...process.env, LANG: process.env.LANG || 'en_US.UTF-8' };
 const CONF = new URL('../tmux.conf', import.meta.url).pathname;
 const base = ['-u', '-L', SOCKET, '-f', CONF];
-const tmux = (args) => execFileP('tmux', [...base, ...args], { timeout: 10000, env })
+const runTmux = (args) => execFileP('tmux', [...base, ...args], { timeout: 10000, env })
   .then((r) => r.stdout.trim());
+
+export const NO_SERVER = /no server running|error connecting/i;
+
+/**
+ * Pids of live tmux SERVERS on socket `label` (`-L <label>`; null for the default socket) in `ps -ax
+ * -o pid=,command=` output. A server keeps the argv of the detached `new-session -d` that started it;
+ * the client that ran that command exits at once, so only servers match. Nothing attached (a hand-run
+ * `tmux attach` or a `new-session` without -d) matches, which matters because SIGUSR1 kills a client.
+ */
+export function serverPidsIn(psOut, label) {
+  const pids = [];
+  for (const line of String(psOut).split('\n')) {
+    const m = line.trim().match(/^(\d+)\s+(.*)$/);
+    if (!m) continue;
+    const argv = m[2].split(/\s+/);
+    if (!/(^|\/)tmux$/.test(argv[0])) continue;
+    const ni = argv.indexOf('new-session');
+    if (ni < 0 || !argv.slice(ni).includes('-d')) continue;
+    const head = argv.slice(0, ni);
+    const li = head.indexOf('-L');
+    const sock = li >= 0 ? head[li + 1] : (head.includes('-S') ? undefined : null);
+    if (sock === label) pids.push(Number(m[1]));
+  }
+  return pids;
+}
+
+let lastRevive = 0;
+/**
+ * The socket file of a tmux server can be deleted while the server runs (anything clearing the tmp
+ * directory). Every client then answers "no server running" while the server and all its sessions
+ * live on, unreachable: follow-ups fall through, screens read empty, liveness reads zero. SIGUSR1 makes
+ * the server recreate its socket (tmux(1), "If the socket is accidentally removed"). Returns the pids
+ * signalled (empty when no server is running, the normal case). At most once a minute per process.
+ */
+export async function reviveLostSocket(label, { ps = () => execFileP('ps', ['-ax', '-o', 'pid=,command='], { maxBuffer: 1 << 24 }).then((r) => r.stdout),
+  kill = (pid) => process.kill(pid, 'SIGUSR1'), now = Date.now, report = console.error } = {}) {
+  if (now() - lastRevive < 60000) return [];
+  const pids = serverPidsIn(await ps(), label);
+  if (!pids.length) return [];
+  lastRevive = now();
+  for (const pid of pids) { try { kill(pid); } catch { /* exited since ps */ } }
+  report(`[tmux] the tmux server on socket ${label || 'default'} (pid ${pids.join(', ')}) was running but its socket was gone, so its sessions were unreachable; sent SIGUSR1 to recreate it`);
+  await new Promise((r) => setTimeout(r, 300));
+  return pids;
+}
+export const _resetRevive = () => { lastRevive = 0; };
+
+/** One tmux command on the desk server; a lost socket is revived and the command run once more. */
+const tmux = async (args) => {
+  try { return await runTmux(args); }
+  catch (e) {
+    if (!NO_SERVER.test(String(e.stderr || ''))) throw e;
+    const revived = await reviveLostSocket(SOCKET).catch((x) => { console.error('[tmux] socket revive failed:', x.message); return []; });
+    if (!revived.length) throw e;
+    return runTmux(args);
+  }
+};
 
 /** The tmux session whose pane is on `tty`, or null (also when no server is running). */
 export async function tmuxNameForTty(tty) {
@@ -32,7 +89,7 @@ export async function tmuxNameForTty(tty) {
   try { out = await tmux(['list-panes', '-a', '-F', '#{pane_tty}\t#{session_name}']); }
   catch (e) {
     // No server running is the normal case when no headless session is open.
-    if (!/no server running|error connecting/i.test(String(e.stderr || ''))) console.error('[tmux] list-panes failed:', e.message);
+    if (!NO_SERVER.test(String(e.stderr || ''))) console.error('[tmux] list-panes failed:', e.message);
     return null;
   }
   const hit = out.split('\n').map((l) => l.split('\t')).find(([t]) => t === tty);

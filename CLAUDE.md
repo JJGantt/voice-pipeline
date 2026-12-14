@@ -462,6 +462,14 @@ launchd job survives that job being stopped). Watch a headless one from a shell 
 attach -t <mac-…>`; `tmux.conf` turns the mouse on because, attached, the wheel otherwise reaches
 Claude Code as arrow keys, which it reads as prompt history.
 
+**A tmux server outlives its socket file.** Delete `/private/tmp/tmux-501/desk` (or the Pi's
+`/tmp/tmux-1000/default`) and every client answers `no server running` while the server and every
+session on it run on, unreachable: on the Mac a follow-up falls through to the Terminal path and fails
+`no tab with tty`, and on the Pi liveness would read an empty machine. So a `no server running` answer
+is checked before it is believed: `reviveLostSocket` (`orchestrator/src/tmux.js`; pi-desk's
+`listHubSessions`) looks for a live detached server on that socket, sends it SIGUSR1 (tmux recreates its
+socket), reports it as an error, and runs the command once more. By hand: `kill -USR1 <server pid>`.
+
 Every tmux call runs with `-u` and a UTF-8 `LANG`: launchd gives the orchestrator no locale, and
 without one tmux prints a tab in a `-F` format as `_` (the pane lookup then misses and a follow-up
 falls through to Terminal) and mangles non-ASCII pasted text.

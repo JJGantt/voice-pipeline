@@ -18,7 +18,7 @@ import { typeable, transcriptSize, awaitSubmitted, awaitTranscript } from '../or
 import { expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { stopTurn } from '../orchestrator/src/interrupt.js';
 import { removeSessionCgroup } from './cgroups.js';
-import { loadTmuxBuffer } from '../orchestrator/src/tmux.js';
+import { loadTmuxBuffer, reviveLostSocket } from '../orchestrator/src/tmux.js';
 import { listHubSessions } from './tmuxlist.js';
 
 const exec = promisify(execFile);
@@ -42,7 +42,7 @@ export function awaitPaneSession(pane, timeoutMs = 15000) {
 /** tmux sessions this daemon owns, whether an agent process is actually inside each, and which agent. */
 export async function liveSessions() {
   // Throws when tmux cannot be read: callers must not take a failed read for an empty machine.
-  const names = await listHubSessions(exec);
+  const names = await listHubSessions(exec, { revive: () => reviveLostSocket(null) });
 
   const out = [];
   for (const { n: name, created } of names) {
