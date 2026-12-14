@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { nextMachine, presenceReady, handedVerdict, flyCommandFor, evacuateVerdict, staysOnMachine } from '../src/route.js';
+import { nextMachine, presenceReady, handedVerdict, flyCommandFor, evacuateVerdict, staysOnMachine, sessionModel, mirroredPayload } from '../src/route.js';
 
 const NOW = Date.parse('2026-11-12T12:00:00Z');
 const beat = (agoS, info = {}) => ({ last_seen: new Date(NOW - agoS * 1000).toISOString(), info });
@@ -45,6 +45,25 @@ test('an expired resume or follow-up moves its conversation to Fly from the mirr
   const rs = flyCommandFor({ id: 'c3', kind: 'resume_session', payload: { session: 'mac-1' } }, row, 'mac');
   assert.equal(rs.kind, 'resume_mirrored');
   assert.equal(rs.payload.prompt, undefined);
+});
+
+test('a session model is one of the shapes claude --model takes, else the default', () => {
+  for (const m of ['opus', 'sonnet', 'haiku', 'fable', 'claude-opus-5-5', 'claude-fable-5-2', 'opus[1m]']) assert.equal(sessionModel(m), m);
+  assert.equal(sessionModel(' fable '), 'fable');
+  for (const m of [null, undefined, '', 'gpt-5', 'opus; rm -rf ~', '--dangerously-skip-permissions', 'Opus']) {
+    assert.equal(sessionModel(m), null, String(m));
+  }
+});
+
+test('a session moved from the mirror keeps the model it was started on', () => {
+  const row = { repo: 'r', claude_session_id: 'conv', model: 'fable' };
+  assert.equal(mirroredPayload(row, { target: 'pi', from: 'mac' }).model, 'fable');
+  assert.equal('model' in mirroredPayload({ ...row, model: null }, { target: 'pi', from: 'mac' }), false);
+  assert.equal('model' in mirroredPayload({ ...row, model: 'bogus model' }, { target: 'pi', from: 'mac' }), false);
+  const fu = { id: 'c2', kind: 'follow_up', payload: { session: 's', prompt: 'go on' } };
+  assert.equal(flyCommandFor(fu, { ...row, agent: 'claude' }, 'mac').payload.model, 'fable');
+  const open = { id: 'c1', kind: 'open_session', payload: { name: 'x', model: 'sonnet' } };
+  assert.equal(flyCommandFor(open, null, 'pi').payload.model, 'sonnet');
 });
 
 test('a session that cannot move, and a kind that does not, is not sent to Fly', () => {

@@ -66,14 +66,27 @@ export function handedVerdict(target, id, why) {
 export class Reroute extends Error {}
 
 /**
+ * The Claude model a session was asked to run on (a command's `model`, a desk_sessions row's), or null
+ * for the host's default (Opus: config.DESK_MODEL, pi-desk/launch.sh). It reaches `claude --model`, so
+ * anything but the shapes the CLI takes is dropped rather than passed on; desk_sessions.model holds the
+ * same shapes (data-layer 00351).
+ */
+export function sessionModel(v) {
+  const m = String(v ?? '').trim();
+  return /^(opus|sonnet|haiku|fable|claude-[a-z0-9.-]+)(\[1m\])?$/.test(m) ? m : null;
+}
+
+/**
  * The resume_mirrored payload that moves a session's conversation, from its desk_sessions row. Every
  * movable session (Claude, with a conversation bound) can be resumed this way on any machine, because
  * the conversation is in the mirror.
  */
 export function mirroredPayload(row, { target, from, prompt = null, msg = null, moved = null, midTurn = false } = {}) {
+  const model = sessionModel(row.model);
   return {
     target, claude_session_id: row.claude_session_id, repo: row.repo, label: row.label || null,
     origin: row.origin || 'dispatched', from,
+    ...(model ? { model } : {}),
     ...(prompt ? { prompt } : {}),
     ...(msg ? { msg } : {}),
     ...(moved ? { moved, mid_turn: !!midTurn } : {}),

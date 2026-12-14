@@ -21,6 +21,7 @@ import { config } from './config.js';
 import { findSessionFile } from './sessions.js';
 import { typeable } from './handoff.js';
 import { claudeBinFor, claudeBinForSession } from './incident.js';
+import { sessionModel } from './route.js';
 import { tmuxNameForTty, runInTmux, sendToTmux, closeTmux, killTmux, keysTmux, screenTmux } from './tmux.js';
 
 // Every loop over Terminal's windows reads each window's tabs through this, inside the loop over `w`,
@@ -467,7 +468,7 @@ const DISPATCHED = fs.readFileSync(new URL('../dispatched-session.txt', import.m
 
 // `label` is the session's dispatch label: an incident session starts through incident.js's launcher.
 // `show` runs it in a Terminal window on the screen; without it, headless in tmux and nothing appears.
-export async function openFreshTab(cwd, name, prompt, sessionId = null, resumeId = null, note = null, label = null, show = false) {
+export async function openFreshTab(cwd, name, prompt, sessionId = null, resumeId = null, note = null, label = null, show = false, model = null) {
   const bin = claudeBinFor(label);
   // The Remote Control name is an IDENTITY in the Claude app, so it has to be unique per SESSION,
   // not per repo. Named after the repo alone, two sessions on status-hub both register as
@@ -489,13 +490,15 @@ export async function openFreshTab(cwd, name, prompt, sessionId = null, resumeId
   // Resuming a transcript that was mirrored from the other machine: same flags as a fresh session,
   // so a handed-over session is reachable and identifiable exactly like any other.
   const resume = resumeId ? ` --resume ${shQuote(resumeId)}` : '';
-  const model = ` --model ${shQuote(config.DESK_MODEL)}`;
+  // The session's own model when it was started on one (a dispatch's `model`, kept on its row through every
+  // resume and move), else the default.
+  const modelFlag = ` --model ${shQuote(sessionModel(model) || config.DESK_MODEL)}`;
   // `note` is anything the session must know before its first turn — a session moved here from the Pi
   // mid-turn is told why and what was cut off (commands.js resume_mirrored).
   const sys = note ? ` --append-system-prompt ${shQuote(note)}` : '';
   // The tmux session ends when claude does, and a Terminal window's shell exits after it, so nothing is
   // left behind however the session ends.
-  const cmd = `cd ${shQuote(cwd)}; ${env}${shQuote(bin)}${model}${resume}${rc}${sys}${first}`;
+  const cmd = `cd ${shQuote(cwd)}; ${env}${shQuote(bin)}${modelFlag}${resume}${rc}${sys}${first}`;
   const raw = await launch(sessionId, cmd, show);
   // The Remote Control name is unique to this launch; without one, the resumed id; failing both, claude.
   return checkLaunch(raw, rcName || resumeId || bin, `session ${sessionId || rcName || cwd}`);

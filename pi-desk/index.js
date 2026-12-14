@@ -57,7 +57,7 @@ import { relayFirstReply } from '../orchestrator/src/relay.js';
 // byte on what a mirrored transcript is.
 import { mirrorUp, mirrorDown, mirrorReset, mirrorHas } from '../orchestrator/src/mirror.js';
 // Where work goes when this machine cannot take it now, shared with the Mac (route.js).
-import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor,
+import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
          MOVED_DEAD_MARKER, RESTARTED_MARKER, evacuateVerdict, staysOnMachine, movedTo, DESK_WORKER } from '../orchestrator/src/route.js';
 
 // Postgres and JS spell the same instant differently, so timestamps are compared as instants.
@@ -910,7 +910,7 @@ const REPORT_DIRECTIVE =
 const INCIDENT_LAUNCHER = path.join(REPO_ROOT, 'health', 'responder', 'bin', 'incident-claude');
 const isIncident = (label) => /^Incident: /.test(String(label || ''));
 
-function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claude', incident = false, note = null) {
+function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claude', incident = false, note = null, model = null) {
   const session = reuse || `hub-${name}-${Date.now().toString(36)}`;
   // The Remote Control name is an IDENTITY in the Claude app and must be unique per SESSION. The
   // tmux name already carries a timestamp suffix for exactly that reason, so the RC name reuses it
@@ -945,7 +945,7 @@ function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claud
   const cg = FLY ? '' : limitSession(session);
   if (!FLY) watchSession(session, onHeavy);
   const args = ['new-session', '-d', '-s', session, '-c', dir, launcher, dir, rcName, promptFile, resumeId || '', session, cg,
-                incident ? INCIDENT_LAUNCHER : '', noteFile];
+                incident ? INCIDENT_LAUNCHER : '', noteFile, sessionModel(model) || ''];
   // The first of these spawns creates the tmux SERVER, and the server keeps this environment for
   // its whole life — every later session in it inherits the lot, including ones a person opens by
   // hand. run.sh loaded worker/.env into this process, so without scrubbing here the server carries
@@ -1032,14 +1032,14 @@ function resumeArgs(row, { prompt = null, report = false, commandId = null, msg 
   return { name: row.repo, prompt: prompt || '', resumeId: row.claude_session_id, commandId, report, msg,
            // Only one of this machine's own names can come back as itself; a Mac row's id is not a tmux name.
            reuse: row.worker === WORKER && /^hub-[A-Za-z0-9._-]+$/.test(row.id) ? row.id : null,
-           label: row.label || null, origin: row.origin || null, agent: row.agent || 'claude',
+           label: row.label || null, origin: row.origin || null, agent: row.agent || 'claude', model: row.model || null,
            knownClaudeId: row.claude_session_id, transcriptPath: row.transcript_path || null,
            mirrorOffset: row.mirror_offset || 0 };
 }
 
 async function startSession({ name, prompt, resumeId = null, commandId = null, report = false, label = null,
                               knownClaudeId = null, transcriptPath = null, mirrorOffset = null, origin = null,
-                              reuse = null, msg = null, agent = 'claude', note = null }) {
+                              reuse = null, msg = null, agent = 'claude', note = null, model = null }) {
   // Reroute: another machine may well have what this one lacks, so the command is handed on (runCommand).
   if (agent === 'codex' && !codexReady()) throw new Reroute(`Codex is not signed in on the ${FLY ? 'Fly machine' : 'Pi'}`);
   const incident = isIncident(label);
@@ -1068,7 +1068,9 @@ async function startSession({ name, prompt, resumeId = null, commandId = null, r
   // doing, and a report on a one-line change is noise — so it is opt-in, set by the voice tool
   // when the user actually asks. A bare session with no prompt has nothing to report on either way.
   const full = [warning, spoken, (report && spoken) ? REPORT_DIRECTIVE : null].filter(Boolean).join('\n\n');
-  const session = launch(dir, name, full, resumeId, reuse, agent, incident, note);
+  // The Claude model it was started on, else launch.sh's default (Opus); a Codex session has none.
+  const onModel = agent === 'claude' ? sessionModel(model) : null;
+  const session = launch(dir, name, full, resumeId, reuse, agent, incident, note, onModel);
   // The sender's message id, stamped on the prompt these words become, exactly as a follow-up typed
   // into a running session is (`typeInto`). Without it the device that sent the words never sees its
   // own id come back, and its placeholder stays under the whole turn.
@@ -1081,7 +1083,7 @@ async function startSession({ name, prompt, resumeId = null, commandId = null, r
     // only durable handle the caller had at the time, since the session did not exist yet.
     // The most recently active session from the moment it exists: it is the work the user just asked for.
     // `ended: null` for a resume under its own name: the row was parked, and is running again.
-    body: JSON.stringify([{ id: session, worker: WORKER, repo: name, status: 'resident', command_id: commandId, agent,
+    body: JSON.stringify([{ id: session, worker: WORKER, repo: name, status: 'resident', command_id: commandId, agent, model: onModel,
                             label: label || null, active_at: new Date().toISOString(), ended: null,
                             ...(origin ? { origin } : {}),
                             ...(knownClaudeId ? { claude_session_id: knownClaudeId, transcript_path: transcriptPath,
@@ -1264,6 +1266,7 @@ async function run(cmd) {
       // sendCommand, so a Mac that does not answer has it taken back and sent to Fly (confirmMac).
       await sendCommand('resume_mirrored', { target: to, claude_session_id: row.claude_session_id, repo: row.repo,
                                              label: row.label, origin: row.origin || 'dispatched', from: MACHINE,
+                                             ...(sessionModel(row.model) ? { model: sessionModel(row.model) } : {}),
                                              // Moved to the Mac to be looked at: shown there in a window.
                                              ...((cmd.payload || {}).show ? { show: true } : {}),
                                              ...(self ? { prompt: MOVED_MARKER, moved: 'it moved itself there with transfer_session', self: true }
@@ -1310,6 +1313,7 @@ async function run(cmd) {
                           // forwarded to it before it exists (moved.js).
                           reuse: `hub-${name}-${cmd.id.slice(0, 8)}`,
                           label: (cmd.payload || {}).label || null,
+                          model: (cmd.payload || {}).model || null,
                           origin: (cmd.payload || {}).origin || 'dispatched',
                           knownClaudeId: claudeId, transcriptPath: file,
                           // What it is told about the move, in its system prompt (launch.sh), as on the Mac.
@@ -1384,7 +1388,8 @@ async function run(cmd) {
   if (why && FLY) console.error(`[pi-desk] launching on Fly despite a shortage: ${why}`);
   else if (why) return handOpen(payload, why);
   const spoken = await withAttachments(payload.prompt, payload);
-  return startSession({ name, prompt: spoken, commandId: cmd.id, report: payload.report === true, label: payload.label || null, agent });
+  return startSession({ name, prompt: spoken, commandId: cmd.id, report: payload.report === true, label: payload.label || null, agent,
+                       model: payload.model || null });
 }
 
 /**

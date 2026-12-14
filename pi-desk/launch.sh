@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Start one Claude session. Run inside tmux by index.js; never called by hand.
 #
-#   launch.sh <repo-dir> <repo-name> <prompt-file> [resume-id] [session-id] [cgroup-dir] [incident-launcher]
+#   launch.sh <repo-dir> <repo-name> <prompt-file> [resume-id] [session-id] [cgroup-dir] [incident-launcher] [note-file] [model]
 #
 # The prompt arrives as a FILE, not an argument. It is dictated speech — arbitrary text with quotes,
 # apostrophes and newlines in it — and threading that through tmux's command string is a quoting
 # problem with no safe answer. Reading it here means it is never shell syntax at any point.
 set -uo pipefail
-DIR="$1"; NAME="$2"; PROMPT_FILE="${3:-}"; RESUME_ID="${4:-}"; SESSION_ID="${5:-}"; CGROUP="${6:-}"; INCIDENT="${7:-}"; NOTE_FILE="${8:-}"
+DIR="$1"; NAME="$2"; PROMPT_FILE="${3:-}"; RESUME_ID="${4:-}"; SESSION_ID="${5:-}"; CGROUP="${6:-}"; INCIDENT="${7:-}"; NOTE_FILE="${8:-}"; SESSION_MODEL="${9:-}"
 HERE="$(dirname "$0")"
 
 # Into the session's own memory cgroup (pi-desk/cgroups.js) BEFORE claude starts, so claude, its tool
@@ -48,7 +48,9 @@ unset ANTHROPIC_API_KEY
 # Model named explicitly rather than left to settings. A session started here runs unattended on a
 # machine nobody is watching, so it should not silently inherit whatever the config happens to say —
 # the Pi's settings were pinned to sonnet for months without that being anyone's intent.
-MODEL="${PI_DESK_MODEL:-opus}"
+# A session started on another model (start_session's `model`, kept on its row through every resume and
+# move; index.js has already checked its shape) runs on that one.
+MODEL="${SESSION_MODEL:-${PI_DESK_MODEL:-opus}}"
 
 # Resuming replays the recorded conversation, so an evicted session comes back knowing everything it
 # knew. The id was captured at first launch from the transcript filename.
@@ -113,6 +115,6 @@ if [ -n "$PROMPT_FILE" ] && [ -s "$PROMPT_FILE" ]; then
   # On the first message, not the system prompt, so it covers that request alone and a later request for
   # a session is still carried out. The tag is cut from every surface (orchestrator transcripts.js).
   [ -z "$RESUME_ID" ] && PROMPT="$PROMPT"$'\n\n'"$(cat "$HERE/../orchestrator/dispatched-session.txt")"
-  exec "${CLAUDE[@]}" --model "$MODEL" "${EXTRA[@]}" "${RESUME[@]}" --append-system-prompt "$SYS_TEXT" "$PROMPT"
+  exec "${CLAUDE[@]}" --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"} ${RESUME[@]+"${RESUME[@]}"} --append-system-prompt "$SYS_TEXT" "$PROMPT"
 fi
-exec "${CLAUDE[@]}" --model "$MODEL" "${EXTRA[@]}" "${RESUME[@]}" --append-system-prompt "$SYS_TEXT"
+exec "${CLAUDE[@]}" --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"} ${RESUME[@]+"${RESUME[@]}"} --append-system-prompt "$SYS_TEXT"

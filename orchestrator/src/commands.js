@@ -32,7 +32,7 @@ import { refuseUnsigned } from './desksign.js';
 import { pendingCommands, claimCommand, finishCommand, upsertDeskSession, deskSession,
          patchDeskSession, deadLetterCommand, abandonedClaims, insertCommand, patchDeskSessionIf,
          deskSessionsFor, workerPresence } from './supabase.js';
-import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor,
+import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
          MOVED_DEAD_MARKER, evacuateVerdict, DESK_WORKER } from './route.js';
 import { awaitSessionOn, sessionOf, awaitNotWaiting } from './discover.js';
 import { awaitCodexOn, codexSessionOf, codexReady } from './codex.js';
@@ -324,12 +324,14 @@ async function run(cmd) {
     try {
       const raw = row.agent === 'codex'
         ? await openCodexTab(dir, row.repo, prompt, sessionId, row.claude_session_id, !!p.show)
-        : await openFreshTab(dir, row.repo, prompt, sessionId, row.claude_session_id, null, row.label, !!p.show);
+        : await openFreshTab(dir, row.repo, prompt, sessionId, row.claude_session_id, null, row.label, !!p.show,
+                             sessionModel(row.model));
       const [how, tty] = String(raw).split('\t');
       // A NEW row for the new tab, exactly as the Pi makes a new tmux session on resume. The old row
       // stays parked until retention drops it; it is where that stretch of the conversation happened.
       await upsertDeskSession({
         id: sessionId, worker: 'desk', repo: row.repo, status: 'resident', agent: row.agent || 'claude',
+        model: sessionModel(row.model),
         origin: row.origin || 'dispatched', command_id: cmd.id, tty: tty || null,
         label: row.label || null, claude_session_id: row.claude_session_id,
         transcript_path: row.transcript_path, mirror_offset: row.mirror_offset || 0,
@@ -383,6 +385,7 @@ async function run(cmd) {
       await insertCommand('resume_mirrored', {
         target: to, claude_session_id: row.claude_session_id, repo: row.repo,
         label: row.label, origin: row.origin || 'dispatched', from: 'mac',
+        ...(sessionModel(row.model) ? { model: sessionModel(row.model) } : {}),
         ...((cmd.payload || {}).show ? { show: true } : {}),
         // A session that moved ITSELF is sent here only after its turn ended (move_after_turn), so
         // nothing was cut off; its next turn starts there, with the note saying it moved itself.
@@ -423,11 +426,12 @@ async function run(cmd) {
       // and `moved` when it closed a session mid-turn for doing heavy work there (pi-desk onHeavy).
       const note = moved
         ? movedNote({ why: moved, from, to: 'mac', how: self ? 'self' : midTurn ? 'mid_turn' : 'between_turns' }) : null;
+      const model = sessionModel((cmd.payload || {}).model);
       const raw = await openFreshTab(dir, repo, prompt, sessionId, claudeId, note,
-                                     (cmd.payload || {}).label || null, (cmd.payload || {}).show === true);
+                                     (cmd.payload || {}).label || null, (cmd.payload || {}).show === true, model);
       const [how, tty] = String(raw).split('\t');
       await upsertDeskSession({
-        id: sessionId, worker: 'desk', repo, status: 'resident',
+        id: sessionId, worker: 'desk', repo, status: 'resident', model,
         origin: (cmd.payload || {}).origin || 'dispatched', command_id: cmd.id, tty: tty || null,
         label: (cmd.payload || {}).label || null,
         claude_session_id: claudeId, transcript_path: file,
@@ -508,6 +512,8 @@ async function run(cmd) {
   const agent = (cmd.payload || {}).agent === 'codex' ? 'codex' : 'claude';
   if (agent === 'codex' && !codexReady()) throw new Reroute('Codex is not signed in on the Mac');
   if (agent === 'codex' && isIncident((cmd.payload || {}).label)) throw new Error('an incident session runs only as Claude');
+  // The Claude model asked for, else the default (Opus); a Codex session has none.
+  const model = agent === 'claude' ? sessionModel((cmd.payload || {}).model) : null;
   // Held from before the tab opens until its row exists. In between, the new claude looks exactly
   // like a session nobody dispatched, and adopting it would give one session two rows.
   beginLaunch();
@@ -516,7 +522,7 @@ async function run(cmd) {
     const raw = agent === 'codex'
       ? await openCodexTab(target, name, prompt, sessionId, null, (cmd.payload || {}).show === true)
       : await openFreshTab(target, name, prompt, sessionId, null, null, (cmd.payload || {}).label || null,
-                           (cmd.payload || {}).show === true);
+                           (cmd.payload || {}).show === true, model);
     // openFreshTab reports "<how>\t<tty>"; the tty is the handle a later follow-up addresses.
     [how, tty] = String(raw).split('\t');
     console.log(`[commands] opened session in ${target} (${how}${tty ? `, tty ${tty}` : ''}, trust: ${trust}`
@@ -525,7 +531,7 @@ async function run(cmd) {
     // Publish it, as the most recently active session: it is the work the user just asked for.
     try {
       await upsertDeskSession({
-        id: sessionId, worker: 'desk', repo: name || 'root', agent,
+        id: sessionId, worker: 'desk', repo: name || 'root', agent, model,
         status: 'resident', origin: 'dispatched', command_id: cmd.id, tty: tty || null,
         label: (cmd.payload || {}).label || null,
         prompt: prompt ? prompt.slice(0, 500) : null,
