@@ -52,12 +52,13 @@ case "${1:-}" in
     newer "$want" "$have" || exit 0
     tmp="$ROOT/.$want.$$"
     rm -rf "$tmp"
-    if timeout 300 npm install -g --prefix "$tmp" --no-audit --no-fund "@anthropic-ai/claude-code@$want" >/dev/null 2>&1 \
+    if out="$(timeout 300 npm install -g --prefix "$tmp" --no-audit --no-fund "@anthropic-ai/claude-code@$want" 2>&1)" \
        && [ "$(version "$tmp/bin/claude")" = "$want" ]; then
       rm -rf "${ROOT:?}/$want" && mv "$tmp" "$ROOT/$want" && point "$want" && echo "[update-claude] $have -> $want"
     else
       rm -rf "$tmp"
-      report "installing Claude Code $want failed; staying on $have"
+      why="$(printf '%s\n' "$out" | grep -m1 -iE 'ENOSPC|npm error|ERR' || printf '%s\n' "$out" | tail -1)"
+      report "installing Claude Code $want failed; staying on $have: ${why:-no output} ($(df -Ph "$ROOT" | awk 'NR==2{print $4}') free on the volume)"
     fi
     ;;
   *) echo "usage: $0 link|fetch" >&2; exit 2 ;;

@@ -38,7 +38,10 @@ machine stays up until it finishes. It does not appear in the session list, whic
   consumer (sessions of a machine the ops responder found dead), and sends no `/live` beat.
 - **MCP:** data, gmail, govee-lights (for Claude in `~/.claude.json`, for Codex in `$CODEX_HOME/config.toml`). No iMessage (no tailnet here), no browser.
 - `$HOME` is `/data/home` on the `desk_data` volume, so checkouts, transcripts and `~/.claude.json`
-  survive a stop. The host's log is `/data/desk.log`.
+  survive a stop. The host's log is `/data/desk.log`. The volume is 10GB and holds every checkout, so
+  npm's and pip's download caches go to `/tmp` on the root filesystem (`~/.npmrc`, `~/.config/pip/pip.conf`,
+  written by `entrypoint.sh` each boot); left on the volume they grew to 3.3GB and filled it. Boot reports
+  `[disk] /data volume has N MB free` as an error when under 1GB is left, naming the biggest directories.
 
 ## Codex
 
@@ -55,7 +58,8 @@ then its heartbeat-less dispatch refuses a Codex session with "Codex is not sign
 `deploy.sh` bakes the newest release into the image, and `update-claude.sh` keeps it current between
 deploys: at boot `link` switches to the newest version already on the volume (`/data/claude-code/<v>`),
 then `fetch` installs a newer release there in the background and moves `/usr/local/bin/claude` to it
-with one rename. A failed fetch is reported as a fly-desk error and the old version stays in use.
+with one rename. A failed fetch is reported as a fly-desk error carrying npm's error line and the volume's
+free space, and the old version stays in use.
 
 Claude Code's own auto-updater is off (`DISABLE_AUTOUPDATER` in `fly.toml`), and must stay off. It
 rewrites the global npm package in place, `claude` does not exist while it does, and since every boot

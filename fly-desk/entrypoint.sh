@@ -65,6 +65,21 @@ process.stdout.write([
 JS
 chmod 600 "$CODEX_HOME/config.toml"
 
+# Download caches live on the root filesystem, never the 10GB volume: npm's and pip's grew to 3.3GB there
+# and filled it, after which a Claude Code update had no room to unpack. They are rebuilt on demand.
+echo "cache=/tmp/npm-cache" > "$HOME/.npmrc"
+mkdir -p "$HOME/.config/pip" && printf '[global]\ncache-dir = /tmp/pip-cache\n' > "$HOME/.config/pip/pip.conf"
+rm -rf "$HOME/.npm/_cacache" "$HOME/.cache/pip" "$HOME/.cache/node-gyp"
+# A full volume stops transcripts, checkouts and updates alike; under 1GB free (about three Claude Code
+# installs) is reported at boot, with what holds the space.
+free_kb=$(df -Pk /data | awk 'NR==2{print $4}')
+if [ "$free_kb" -lt 1048576 ]; then
+  msg="[disk] /data volume has $((free_kb / 1024)) MB free: $(du -xsh /data/home/* /data/home/.[!.]* /data/claude-code 2>/dev/null | sort -h | tail -5 | awk '{printf "%s %s; ", $2, $1}')"
+  echo "ERROR: $msg" >&2
+  OPS_MACHINE=fly OPS_SERVICE=fly-desk node -e \
+    "require('/app/host/orchestrator/src/ops_report.cjs').report(process.argv[1]).then(() => process.exit(0))" "$msg" || true
+fi
+
 # Claude Code: the newest version already on the volume now, before any session can launch, and the
 # newest release fetched behind it. Its own auto-updater is off (update-claude.sh says why).
 /app/update-claude.sh link
