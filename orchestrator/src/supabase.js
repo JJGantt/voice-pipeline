@@ -169,10 +169,16 @@ export async function deskSessionsFor(worker, status) {
   return readAllPages(`desk_sessions?${q}&select=*`, 'deskSessionsFor');
 }
 
-// PostgREST answers at most 1000 rows a request (the project's max-rows) and says nothing when it
-// stops there. A read that must see EVERY row pages until a page comes back short, in a fixed order so
-// no row falls between two pages. Unpaged, the Mac's 1001st desk row was simply missing from the tick:
-// its running session was re-adopted as a new row every pass and its transcript went unwatched.
+/** One conversation's rows on `worker`, and the row named `id` if there is one: what adopting a process needs to know. */
+export async function deskRowsOf(worker, claudeId, id) {
+  const q = `worker=eq.${encodeURIComponent(worker)}&or=(claude_session_id.eq.${encodeURIComponent(claudeId)},id.eq.${encodeURIComponent(id)})`;
+  return readAllPages(`desk_sessions?${q}&select=*`, 'deskRowsOf');
+}
+
+// PostgREST answers at most 1000 rows a request (the project's max-rows) and says nothing when it stops
+// there, so a read that must see every matching row pages until a page comes back short, in a fixed order
+// so no row falls between two pages. A row missing from the tick's read is a running session that is
+// re-adopted every pass and never watched, which is invisible everywhere but the session view.
 export const PAGE_ROWS = 500;   // under the cap, so a short page always means the end
 export async function readAllPages(path, what, { send = fetch, page = PAGE_ROWS } = {}) {
   const out = [];

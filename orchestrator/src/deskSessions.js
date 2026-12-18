@@ -19,7 +19,7 @@
 // before was kept "running" by the next session opened in its tab, which then never got a row of its
 // own.
 import { config } from './config.js';
-import { deskSession, deskSessionsFor, patchDeskSession, upsertDeskSession, residentElsewhere,
+import { deskSession, deskSessionsFor, deskRowsOf, patchDeskSession, upsertDeskSession, residentElsewhere,
          insertCommand } from './supabase.js';
 import { movedTo, RESTARTED_MARKER } from './route.js';
 import { sweepStashedPrompts } from './handoff.js';
@@ -176,8 +176,11 @@ async function fence(id, tty, where) {
 const adoptedPids = new Map();        // pid -> conversation this process adopted it as
 const readoptReported = new Set();    // pids whose repeat adoption has been reported
 
-async function adopt(s, rows, elsewhere) {
+async function adopt(s, elsewhere) {
   if (handingOver.has(s.claudeId)) return;   // this Mac is closing it itself, after moving it
+  const base = `mac-${s.claudeId.slice(0, 8)}`;
+  // Only this conversation's rows and the id it would take: the tick reads just the resident rows.
+  const rows = await deskRowsOf('desk', s.claudeId, base);
   const tail = readTail(s.transcriptPath);
   const startedIso = new Date(s.startedAt).toISOString();
   // A conversation can have several rows (each resume or move writes one); the latest is the one it
@@ -201,10 +204,9 @@ async function adopt(s, rows, elsewhere) {
   }
   // Named after the conversation, which a `/clear` elsewhere can leave recorded on another row — so a
   // taken id gets the pid on the end rather than overwriting whichever row already holds it.
-  const base = `mac-${s.claudeId.slice(0, 8)}`;
   const id = rows.some((r) => r.id === base) ? `${base}-${s.pid}` : base;
   // A process this host already adopted has a row, so the tick should have claimed it. Adopting it again
-  // means the tick's read is missing rows it wrote (a capped list, a failed filter), and the session is
+  // means the tick's read is missing rows it wrote (a failed filter, a row that never landed), and the session is
   // then neither watched nor reported — its replies never reach the hub's thread. Once per process.
   if (adoptedPids.get(s.pid) === s.claudeId && !readoptReported.has(s.pid)) {
     readoptReported.add(s.pid);
@@ -523,7 +525,7 @@ async function tick() {
 
   const launches = launchSnapshot();
   let rows;
-  try { rows = await deskSessionsFor('desk'); }
+  try { rows = await deskSessionsFor('desk', 'resident'); }
   catch (e) { return listStreak.fail(e); }
   listStreak.ok();
   // Codex sessions (`agent = 'codex'`) too, read from the rollout each holds open (codex.js). Only the
@@ -576,7 +578,7 @@ async function tick() {
   if (mayAdopt(launches)) {
     for (const s of live) {
       if (claimed.has(s.pid) || s.agent === 'codex') continue;
-      try { await adopt(s, rows, elsewhere); }
+      try { await adopt(s, elsewhere); }
       catch (e) { console.error('[desk-sessions] adopt:', e.message); }
     }
   }
