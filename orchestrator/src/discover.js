@@ -50,6 +50,23 @@ function jobRecord(jobId) {
   return null;
 }
 
+/**
+ * Whether a resident row's process is gone: no Claude Code record for its pid AND no process with that
+ * pid. Its terminal is then free to be handed to another session, so typing into the row's tty would put
+ * the words in someone else's conversation (a row the reconciler missed and left `resident`). Both
+ * conditions, so a session still writing its first record, or one mid-`/clear`, is never called gone.
+ * `alive` is injectable for the test.
+ */
+export function rowProcessGone(row, session, alive = pidAlive) {
+  if (!row?.pid || row.agent === 'codex') return false;
+  return !session && !alive(Number(row.pid));
+}
+
+export function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (e) { return e.code === 'EPERM'; }
+}
+
 /** The conversation process `pid` is in, from Claude Code's own record; null when it has none. */
 export function sessionOf(pid) {
   // No file: not a Claude Code process, or one that has not written its record yet (it does within

@@ -34,7 +34,7 @@ import { pendingCommands, claimCommand, finishCommand, upsertDeskSession, deskSe
          deskSessionsFor, workerPresence } from './supabase.js';
 import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
          MOVED_DEAD_MARKER, evacuateVerdict, DESK_WORKER } from './route.js';
-import { awaitSessionOn, sessionOf, awaitNotWaiting } from './discover.js';
+import { awaitSessionOn, sessionOf, awaitNotWaiting, rowProcessGone } from './discover.js';
 import { awaitCodexOn, codexSessionOf, codexReady } from './codex.js';
 
 /** The conversation a row's process is in, read the way its agent records it. */
@@ -128,6 +128,17 @@ async function deliver(row, text, { expect = null, cmd = null } = {}) {
   if (!row) throw new Error('no such session');
   if (!row.tty) throw new Error(`no terminal recorded for ${row.id}`);
   let s = sessionFor(row);
+  // A row left resident after its process exited: its tty may already belong to another session, and
+  // typing there hands these words to the wrong conversation. Park the row and resume its conversation
+  // with the words instead (resume_session finds a copy already running, or starts one). An error: the
+  // reconciler should have parked it.
+  if (row.worker === 'desk' && rowProcessGone(row, s)) {
+    console.error(`[commands] ${row.id} was resident but its process ${row.pid} is gone; resuming its conversation with the follow-up instead of typing into ${row.tty}`);
+    await patchDeskSession(row.id, { status: 'evicted', ended: new Date().toISOString(), working: false });
+    const detail = await run({ id: crypto.randomUUID(), kind: 'resume_session',
+      payload: { session: row.id, prompt: text, ...(cmd ? { msg: cmd } : {}) } });
+    return `${row.id}'s process was gone — ${detail}`;
+  }
   if (s?.waiting) {
     console.log(`[commands] ${row.id} is on a ${s.waiting}; holding the follow-up until it clears`);
     try { s = await awaitNotWaiting(row.pid, DIALOG_WAIT_MS); }
