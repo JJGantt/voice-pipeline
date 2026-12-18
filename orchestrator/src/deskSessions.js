@@ -173,6 +173,9 @@ async function fence(id, tty, where) {
   if (tty) await closeTabForTty(tty);
 }
 
+const adoptedPids = new Map();        // pid -> conversation this process adopted it as
+const readoptReported = new Set();    // pids whose repeat adoption has been reported
+
 async function adopt(s, rows, elsewhere) {
   if (handingOver.has(s.claudeId)) return;   // this Mac is closing it itself, after moving it
   const tail = readTail(s.transcriptPath);
@@ -200,6 +203,14 @@ async function adopt(s, rows, elsewhere) {
   // taken id gets the pid on the end rather than overwriting whichever row already holds it.
   const base = `mac-${s.claudeId.slice(0, 8)}`;
   const id = rows.some((r) => r.id === base) ? `${base}-${s.pid}` : base;
+  // A process this host already adopted has a row, so the tick should have claimed it. Adopting it again
+  // means the tick's read is missing rows it wrote (a capped list, a failed filter), and the session is
+  // then neither watched nor reported — its replies never reach the hub's thread. Once per process.
+  if (adoptedPids.get(s.pid) === s.claudeId && !readoptReported.has(s.pid)) {
+    readoptReported.add(s.pid);
+    console.error(`[desk-sessions] ${s.tty} (pid ${s.pid}, conversation ${s.claudeId.slice(0, 8)}) adopted again: the tick's rows do not include the row it was adopted as`);
+  }
+  adoptedPids.set(s.pid, s.claudeId);
   await upsertDeskSession({
     id, worker: 'desk', repo: s.repo, status: 'resident', origin: 'adopted',
     tty: s.tty, pid: s.pid, transcript_path: s.transcriptPath, claude_session_id: s.claudeId,

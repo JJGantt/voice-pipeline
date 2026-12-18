@@ -166,9 +166,23 @@ export async function patchDeskSession(id, patch) {
 /** Sessions this machine has published, optionally filtered by status. */
 export async function deskSessionsFor(worker, status) {
   const q = `worker=eq.${encodeURIComponent(worker)}${status ? `&status=eq.${status}` : ''}`;
-  const res = await fetch(`${base()}/desk_sessions?${q}&select=*`, { headers: headers() });
-  if (!res.ok) throw new Error(`deskSessionsFor ${res.status}: ${await res.text()}`);
-  return res.json();
+  return readAllPages(`desk_sessions?${q}&select=*`, 'deskSessionsFor');
+}
+
+// PostgREST answers at most 1000 rows a request (the project's max-rows) and says nothing when it
+// stops there. A read that must see EVERY row pages until a page comes back short, in a fixed order so
+// no row falls between two pages. Unpaged, the Mac's 1001st desk row was simply missing from the tick:
+// its running session was re-adopted as a new row every pass and its transcript went unwatched.
+export const PAGE_ROWS = 500;   // under the cap, so a short page always means the end
+export async function readAllPages(path, what, { send = fetch, page = PAGE_ROWS } = {}) {
+  const out = [];
+  for (let offset = 0; ; offset += page) {
+    const res = await send(`${base()}/${path}&order=id&limit=${page}&offset=${offset}`, { headers: headers() });
+    if (!res.ok) throw new Error(`${what} ${res.status}: ${await res.text()}`);
+    const rows = await res.json();
+    out.push(...rows);
+    if (rows.length < page) return out;
+  }
 }
 
 /**

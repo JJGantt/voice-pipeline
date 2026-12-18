@@ -210,7 +210,8 @@ async function residentsNow() {
   const live = (await liveSessions().catch((e) => { throw new Reroute(`cannot read tmux here: ${e.message}`); }))
     .filter((l) => l.alive);
   if (!live.length) return [];
-  const rows = await sb(`desk_sessions?worker=eq.${WORKER}&select=id,working,active_at`).catch((e) => {
+  const ids = live.map((l) => encodeURIComponent(l.name)).join(',');
+  const rows = await sb(`desk_sessions?worker=eq.${WORKER}&id=in.(${ids})&select=id,working,active_at`).catch((e) => {
     console.warn('[pi-desk] reading resident rows (every session counts as working):', e.message);
     return [];
   });
