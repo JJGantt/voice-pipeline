@@ -26,6 +26,12 @@ It reports to the ops responder (health/responder) as machine `OPS_MACHINE`, els
 every 60s while its own `/healthz` answers; the voice worker's stdio copy never beats, since it lives
 only as long as the worker. The reporter writes only to stderr, because stdout is the stdio transport.
 
+The stdio copy's stdout is a pipe to the Claude CLI that started it, which can exit while an answer is
+still being written. `src/stdoutGone.js` treats `EPIPE` (or a destroyed stream) on stdout as that
+session leaving: the occurrence `[voice-mcp] the session closed its pipe (EPIPE); shutting down` and
+exit 0. Any other write failure is the error `[voice-mcp] writing to the session failed: …`. Without
+the listener Node raises the write failure as an uncaught `Error: write EPIPE`.
+
 ## Environment
 
 - `SUPABASE_URL` — `https://felyggqjjhltwokdfhop.supabase.co`
