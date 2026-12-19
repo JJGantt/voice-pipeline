@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isHusk, LAUNCH_WINDOW_MS } from '../husk.js';
+import { isHusk, alreadyGone, LAUNCH_WINDOW_MS } from '../husk.js';
 
 const NOW = 1_800_000_000_000;
 
@@ -25,4 +25,12 @@ test('an unknown creation time counts as old', () => {
 test('the window outlasts the wait for a launch to come up', async () => {
   // bindWhenUp polls 90 times at 1s; a reap inside that wait is the race this guards.
   assert.ok(LAUNCH_WINDOW_MS > 90 * 1000);
+});
+
+test('a husk that closed itself before the kill counts as reaped, any other kill failure does not', () => {
+  const fail = (stderr) => Object.assign(new Error(`Command failed: tmux kill-session\n${stderr}`), { stderr });
+  assert.equal(alreadyGone(fail('no server running on /tmp/tmux-0/default\n')), true);
+  assert.equal(alreadyGone(fail("can't find session: hub-x\n")), true);
+  assert.equal(alreadyGone(fail('error connecting to /tmp/tmux-0/default (Permission denied)\n')), false);
+  assert.equal(alreadyGone(Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM', stderr: '' })), false);
 });

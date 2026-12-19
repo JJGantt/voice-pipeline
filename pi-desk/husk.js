@@ -16,3 +16,12 @@ export function isHusk({ alive, created }, now = Date.now()) {
   if (alive) return false;
   return !(created > 0 && now - created < LAUNCH_WINDOW_MS);
 }
+
+/**
+ * Whether a failed `tmux kill-session` of a husk failed only because the session is already gone: its
+ * shell exited on its own between the listing and the kill, and when it was the last session the tmux
+ * server exited with it. Gone is the outcome the kill was for, so that is not a failure.
+ */
+export function alreadyGone(err) {
+  return /can't find session|no server running/i.test(String(err?.stderr || err?.message || ''));
+}

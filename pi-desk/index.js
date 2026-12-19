@@ -24,7 +24,7 @@
 //   - it has no target AND the Mac's presence is stale   (nobody else is going to take it)
 // The staleness check is what makes this a fallback rather than a race: while the Mac is awake and
 // beating, untargeted commands are left alone.
-import { isHusk } from './husk.js';
+import { isHusk, alreadyGone } from './husk.js';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
@@ -611,7 +611,13 @@ async function reconcileSessions() {
       try {
         await exec('tmux', ['kill-session', '-t', name], { timeout: 10000 });
         console.log(`[pi-desk] reaped finished session ${name}`);
-      } catch (e) { console.error(`[pi-desk] reaping finished session ${name} failed:`, e.message); }
+      } catch (e) {
+        // Gone already is the outcome the kill was for: a husk whose shell exited on its own between the
+        // listing and here closes its session, and the last session closing takes the tmux server with it.
+        if (alreadyGone(e)) {
+          console.log(`[pi-desk] finished session ${name} had already closed`);
+        } else console.error(`[pi-desk] reaping finished session ${name} failed:`, e.message);
+      }
       continue;
     }
     // A failed read ends the tick rather than reading as "no row". Treated as absent, the upsert below
