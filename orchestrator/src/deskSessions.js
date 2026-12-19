@@ -622,9 +622,20 @@ function watchHooks() {
 /**
  * Watch a session this host has just launched with a transcript it already has (a resume), from the
  * launch. Left to the next tick, the words it was resumed with are written before the watch attaches.
+ * `seen` runs at the session's first turn start or turn end: proof it started, which the launch check
+ * (applescript.js checkLaunch, through noteStarted) needs for a session that finishes its turn and
+ * exits inside the check's window.
  */
-export function watchLaunched(row) {
-  return watchTranscript(row, ...watchHooks(), { launched: true });
+export function watchLaunched(row, seen = () => {}) {
+  return watchTranscript(row, ...tellFirstTurn(watchHooks(), seen), { launched: true });
+}
+
+/** The watcher's hooks, with `seen` run once, before the first turn start or turn end is handled. */
+export function tellFirstTurn([onTurnEnd, onActivity, ...rest], seen) {
+  let told = false;
+  const once = () => { if (!told) { told = true; seen(); } };
+  return [(id, tail) => { once(); return onTurnEnd(id, tail); },
+          (id, at) => { once(); return onActivity(id, at); }, ...rest];
 }
 
 /**

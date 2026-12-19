@@ -422,8 +422,8 @@ async function runInNewTerminal(shellCmd) {
 // be running a process whose command line carries `marker` — something unique to this launch where
 // there is one — and an error goes to the ops responder when it is not.
 // A session that does its work and exits inside that window (an incident run that only escalates) is
-// gone by the time `ps` looks, so a sighting of it on the tty after the launch (commands.js, through
-// noteStarted) also counts as started.
+// gone by the time `ps` looks, so a sighting of it on the tty after the launch also counts as started
+// (commands.js, through noteStarted: a fresh launch's bind, a resume's first turn start or end).
 const LAUNCH_CHECK_MS = 30_000;
 const startedOn = new Map(); // tty -> when a session launched there was seen running
 export function noteStarted(tty) { if (tty) startedOn.set(tty, Date.now()); }
