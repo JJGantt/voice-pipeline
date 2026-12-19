@@ -126,6 +126,17 @@ def _demote_realtime_retry(record):
     return True
 
 
+def _demote_sdk_error_while_stopping(record):
+    """A stop signal ends the Claude subprocess the SDK holds open between turns, and the SDK's reader
+    logs that as `Fatal error in message reader: … exit code 143` at ERROR. Once this worker is stopping
+    on purpose that is the stop, not a failure: it goes to the reporter as an occurrence (WARNING). A turn
+    the stop cuts short is still reported by its own request's failure path."""
+    if (runstate._stopping and record.levelno >= logging.ERROR
+            and (record.name == "claude_agent_sdk" or record.name.startswith("claude_agent_sdk."))):
+        record.levelno, record.levelname = logging.WARNING, "WARNING"
+    return True
+
+
 def main() -> int:
     if not SUPABASE_KEY:
         print("FATAL: SUPABASE_KEY is required (service_role key). See README.",
@@ -146,6 +157,9 @@ def main() -> int:
     # ("Connection failed permanently…") is demoted too: connect() re-raises it, and RealtimeWaker._report
     # turns a link failure that lasts TRANSPORT_RAISE_S into one error.
     logging.getLogger("realtime._async.client").addFilter(_demote_realtime_retry)
+    # On the handlers, because a logger's own filter does not see records from its child loggers.
+    for h in logging.getLogger().handlers:
+        h.addFilter(_demote_sdk_error_while_stopping)
     log(f"starting (priority={WORKER_PRIORITY}, state_dir={STATE_DIR}, once={once})")
 
     with httpx.Client(timeout=HTTP_TIMEOUT_S) as client:

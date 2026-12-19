@@ -92,3 +92,22 @@ def test_unretrieved_task_failure_is_an_occurrence_only_for_the_realtime_client(
         loop.close()
     assert len(occ) == 1 and "AsyncRealtimeClient._heartbeat" in occ[0] and "Set of Tasks" in occ[0]
     assert len(default) == 1 and str(default[0]["exception"]) == "boom"
+
+
+def test_sdk_errors_are_occurrences_only_once_the_worker_is_stopping(load):
+    h = load()
+    rs = sys.modules["voice_worker.runstate"]
+    msg = "Fatal error in message reader: Command failed with exit code 143 (exit code: 143)"
+
+    def level(name, stopping):
+        rs._stopping = stopping
+        r = logging.LogRecord(name, logging.ERROR, "", 0, msg, None, None)
+        h.w._demote_sdk_error_while_stopping(r)
+        return r.levelno
+
+    try:
+        assert level("claude_agent_sdk._internal.query", True) == logging.WARNING
+        assert level("claude_agent_sdk._internal.query", False) == logging.ERROR
+        assert level("voice_worker", True) == logging.ERROR
+    finally:
+        rs._stopping = False
