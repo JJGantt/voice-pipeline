@@ -105,8 +105,10 @@ WebSocket cannot set that header, so `/term` is for header-capable clients only 
    typed into must be running a process carrying that launch's marker (its Remote
    Control name, else its resume id), and `[launch] … did not start` goes to the
    ops responder as an error when it is not (`checkLaunch`). A dispatched session
-   seen coming up on that tty (`awaitSessionOn` → `noteStarted`) counts as started
-   even if it has finished and exited before the check runs.
+   seen coming up on that tty (`awaitSessionOn` → `noteStarted`), or a resumed or
+   moved one whose first turn the transcript watch sees (`watchLaunched` →
+   `noteStarted`), counts as started even if it has finished and exited before the
+   check runs.
 3. PATCH `voice_focus` id=1: `terminal_url = null`.
 
 ## Session registry
