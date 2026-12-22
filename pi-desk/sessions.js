@@ -14,7 +14,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { awaitSession, sessionOf } from '../orchestrator/src/discover.js';
 import { awaitCodexSession } from '../orchestrator/src/codex.js';
-import { typeable, transcriptSize, awaitSubmitted, awaitTranscript } from '../orchestrator/src/handoff.js';
+import { typeable, transcriptSize, awaitSubmitted, awaitTranscript, awaitLaunched } from '../orchestrator/src/handoff.js';
 import { expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { stopTurn } from '../orchestrator/src/interrupt.js';
 import { removeSessionCgroup } from './cgroups.js';
@@ -98,8 +98,12 @@ export async function typeInto(target, text, { expect = null, cmd = null } = {})
   if (!s) throw new Error(`${target} has no ${pane.agent === 'codex' ? 'Codex rollout open' : 'Claude Code session record'} — it has not started`);
   if (s.waiting) throw new Error(`${target} is waiting on a ${s.waiting} — not typing into it`);
 
-  // A session still starting drops what is typed into it (handoff.js `awaitTranscript`).
-  if (pane.agent !== 'codex') await awaitTranscript(s.transcriptPath);
+  // A session still starting drops what is typed into it: wait for the prompt it was launched with, or,
+  // when this process did not launch it, for its transcript to exist (handoff.js).
+  if (pane.agent !== 'codex') {
+    await awaitTranscript(s.transcriptPath);
+    await awaitLaunched(target, s.transcriptPath);
+  }
   const from = transcriptSize(s.transcriptPath);
   // The id the watcher stamps on the prompt these words become (sessionWatch.js `expectPrompt`).
   if (cmd) expectPrompt(target, text, cmd);

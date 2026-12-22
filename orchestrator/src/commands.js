@@ -52,7 +52,7 @@ import { openFreshTab, openCodexTab, sendToTty, closeTabForTty, noteStarted, int
 import { stopTurn } from './interrupt.js';
 import { tmuxNameForTty } from './tmux.js';
 import { isIncident } from './incident.js';
-import { withAttachments, transcriptSize, awaitSubmitted, DELIVER_CONFIRM_MS } from './handoff.js';
+import { withAttachments, transcriptSize, awaitSubmitted, noteLaunch, awaitLaunched, DELIVER_CONFIRM_MS } from './handoff.js';
 import { expectPrompt } from './sessionWatch.js';
 import { mirrorUp, mirrorDown, mirrorHas } from './mirror.js';
 import { fingerprint, noteRemoteInput } from './idle.js';
@@ -146,6 +146,8 @@ async function deliver(row, text, { expect = null, cmd = null } = {}) {
     if (!s) throw new Error(`${row.id} ended while a follow-up waited on its dialog`);
   }
   const tpath = s?.transcriptPath || row.transcript_path || null;
+  // A session still starting drops what is typed into it.
+  if (tpath && row.agent !== 'codex') await awaitLaunched(row.id, tpath);
   const from = tpath ? transcriptSize(tpath) : 0;
   if (cmd) expectPrompt(row.id, text, cmd);
   // Before sending, so the idle reaper never reads these words in the transcript as typed at the Mac.
@@ -331,6 +333,7 @@ async function run(cmd) {
     if (prompt) expectPrompt(sessionId, prompt, (cmd.payload || {}).msg || cmd.id);
     if (row.agent === 'codex' && !codexReady()) throw new Reroute('Codex is not signed in on the Mac');
     if (row.agent === 'codex' && isIncident(row.label)) throw new Error('an incident session runs only as Claude');
+    noteLaunch(sessionId, prompt, row.transcript_path);
     beginLaunch();   // until the row exists — see open_session below
     try {
       const raw = row.agent === 'codex'
@@ -431,6 +434,7 @@ async function run(cmd) {
     // here to deliver it (data-layer deliverFollowUp, the hub's session followup).
     const prompt = await withAttachments((cmd.payload || {}).prompt, cmd.payload) || null;
     if (prompt && !moved) expectPrompt(sessionId, prompt, (cmd.payload || {}).msg || cmd.id);
+    noteLaunch(sessionId, prompt, file);
     beginLaunch();   // until the row exists — see open_session below
     try {
       // A prompt rides along when the Pi hands over a resume it had no room for (pi-desk handResumeToMac),
@@ -527,6 +531,7 @@ async function run(cmd) {
   const model = agent === 'claude' ? sessionModel((cmd.payload || {}).model) : null;
   // Held from before the tab opens until its row exists. In between, the new claude looks exactly
   // like a session nobody dispatched, and adopting it would give one session two rows.
+  noteLaunch(sessionId, prompt);
   beginLaunch();
   let how, tty;
   try {

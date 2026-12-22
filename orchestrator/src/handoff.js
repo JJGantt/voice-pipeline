@@ -122,6 +122,41 @@ export function awaitTranscript(transcriptPath, timeoutMs = 30000) {
 }
 
 /**
+ * Sessions this process launched with a prompt a moment ago: id -> { text, from, at }. `from` is the size
+ * of the transcript before the launch, so on a resume only the new prompt counts.
+ */
+const launched = new Map();
+const LAUNCHED_KEEP_MS = 5 * 60 * 1000;
+
+/** Record that session `id` is being launched with `prompt`. Call it BEFORE the launch. */
+export function noteLaunch(id, prompt, transcriptPath = null) {
+  const now = Date.now();
+  for (const [k, v] of launched) if (now - v.at > LAUNCHED_KEEP_MS) launched.delete(k);
+  const text = String(prompt || '').trim();
+  // A slash command is not recorded as the words typed, so there is nothing to wait for.
+  if (!text || text.startsWith('/')) { launched.delete(id); return; }
+  launched.set(id, { text, from: transcriptPath ? transcriptSize(transcriptPath) : 0, at: now });
+}
+
+/**
+ * Before typing into session `id`: resolve once the prompt it was launched with is in its transcript, or
+ * after `timeoutMs`; false only on the timeout. At once for a session not launched here lately.
+ *
+ * Claude Code writes its session record before its input box takes keys, and what is typed in between is
+ * dropped with nothing left in the composer (measured: a paste right after the record is lost, one made
+ * once the launch prompt is recorded lands). The transcript EXISTING says this only for a fresh session;
+ * a resumed one has its transcript from before, so the launch prompt itself is the sign.
+ */
+export async function awaitLaunched(id, transcriptPath, timeoutMs = 30000) {
+  const l = launched.get(id);
+  if (!l || Date.now() - l.at > LAUNCHED_KEEP_MS) return true;
+  const ok = await awaitSubmitted(transcriptPath, l.from, l.text, timeoutMs);
+  if (launched.get(id) === l) launched.delete(id);
+  if (!ok) console.warn(`[handoff] ${id} has not taken its launch prompt after ${Math.round(timeoutMs / 1000)}s; typing into it anyway`);
+  return ok;
+}
+
+/**
  * Whether `expect` was written to the transcript after byte `from`, waiting up to `timeoutMs` for it.
  *
  * Woken by the file changing, not by a clock: the directory is watched (the file itself may not exist

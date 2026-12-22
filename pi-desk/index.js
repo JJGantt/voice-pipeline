@@ -37,7 +37,7 @@ import { ensureTrusted } from '../orchestrator/src/trust.js';
 import { readTail, liveSessions, evict, pickEviction, typeInto, interruptPane } from './sessions.js';
 import { turnBoundary, TEXT_MAX } from '../orchestrator/src/transcripts.js';
 // Pictures attached in the hub, fetched to this machine for the session to read — shared with the Mac.
-import { withAttachments, sweepStashedPrompts } from '../orchestrator/src/handoff.js';
+import { withAttachments, sweepStashedPrompts, noteLaunch } from '../orchestrator/src/handoff.js';
 import { loginExpiresAt } from '../orchestrator/src/login.js';
 // Which conversation a process is in, from Claude Code's own record — shared with the Mac, which
 // reads the same files for the same reason.
@@ -910,8 +910,9 @@ const REPORT_DIRECTIVE =
 const INCIDENT_LAUNCHER = path.join(REPO_ROOT, 'health', 'responder', 'bin', 'incident-claude');
 const isIncident = (label) => /^Incident: /.test(String(label || ''));
 
-function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claude', incident = false, note = null, model = null) {
+function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claude', incident = false, note = null, model = null, transcriptPath = null) {
   const session = reuse || `hub-${name}-${Date.now().toString(36)}`;
+  if (agent !== 'codex') noteLaunch(session, prompt, transcriptPath);
   // The Remote Control name is an IDENTITY in the Claude app and must be unique per SESSION. The
   // tmux name already carries a timestamp suffix for exactly that reason, so the RC name reuses it
   // rather than passing the bare repo — which made every session on a repo register as that repo.
@@ -1070,7 +1071,7 @@ async function startSession({ name, prompt, resumeId = null, commandId = null, r
   const full = [warning, spoken, (report && spoken) ? REPORT_DIRECTIVE : null].filter(Boolean).join('\n\n');
   // The Claude model it was started on, else launch.sh's default (Opus); a Codex session has none.
   const onModel = agent === 'claude' ? sessionModel(model) : null;
-  const session = launch(dir, name, full, resumeId, reuse, agent, incident, note, onModel);
+  const session = launch(dir, name, full, resumeId, reuse, agent, incident, note, onModel, transcriptPath);
   // The sender's message id, stamped on the prompt these words become, exactly as a follow-up typed
   // into a running session is (`typeInto`). Without it the device that sent the words never sees its
   // own id come back, and its placeholder stays under the whole turn.

@@ -526,6 +526,11 @@ they confirm it is one contract, in `orchestrator/src/handoff.js`:
   disk- and swap-starved Mac the record has come 10s after the keys. An
   unconfirmed command fails and is dead-lettered with the user's words. Typing reports nothing on its own —
   text can sit unsent in the composer, or vanish, while the call that typed it succeeds.
+- **A follow-up to a session still starting waits for its launch prompt** (`noteLaunch` at every launch,
+  `awaitLaunched` before typing, 30s at most). Claude Code writes its session record before its input box
+  takes keys, and words typed in between are dropped, leaving the composer empty. The transcript existing is
+  not the sign on a resume, where it exists beforehand. A session launched with no prompt has no such sign
+  and is typed into at once.
 - **A follow-up to a session on a permission prompt is held, not typed.** The keys would go to the
   dialog and the Enter would answer it. The state comes from the session's record (`waiting` in
   `discover.js`); `awaitNotWaiting` wakes on that record changing and the words go in once the dialog is
