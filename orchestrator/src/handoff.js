@@ -171,7 +171,18 @@ export async function awaitLaunched(id, transcriptPath, timeoutMs = 30000) {
  */
 export const DELIVER_CONFIRM_MS = 15000;
 
-export function awaitSubmitted(transcriptPath, from, expect, timeoutMs = 8000) {
+// A message queued behind a running turn is normally recorded with its text. One submitted in the first
+// moments of a session has been recorded as an enqueue with no text at all (Claude Code 2.1.356), and its
+// words reach the transcript only when the turn ends. Everything else that queues (a finished background
+// task) carries its text, so a text-free enqueue right after the keys is the message just typed.
+const queuedWithoutText = (chunk) => chunk.split('\n').some((l) => {
+  if (!l.includes('"queue-operation"')) return false;
+  try { const d = JSON.parse(l); return d.type === 'queue-operation' && d.operation === 'enqueue' && d.content == null; }
+  catch { return false; }   // a line still being written: the next change reads it whole
+});
+
+/** `queued`: a text-free enqueue counts as the receipt too. For a message just typed, nothing else. */
+export function awaitSubmitted(transcriptPath, from, expect, timeoutMs = 8000, { queued = false } = {}) {
   const firstLine = String(expect).trim().split(/\r\n|\r|\n/)[0].slice(0, 60);
   const needle = JSON.stringify(firstLine).slice(1, -1);
   const seen = () => {
@@ -182,7 +193,8 @@ export function awaitSubmitted(transcriptPath, from, expect, timeoutMs = 8000) {
       try {
         const buf = Buffer.alloc(size - from);
         fs.readSync(fd, buf, 0, buf.length, from);
-        return buf.toString('utf8').includes(needle);
+        const chunk = buf.toString('utf8');
+        return chunk.includes(needle) || (queued && queuedWithoutText(chunk));
       } finally { fs.closeSync(fd); }
     } catch (e) {
       if (e.code !== 'ENOENT') console.warn('[handoff] reading %s for the submitted prompt:', transcriptPath, e.message);

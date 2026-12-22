@@ -37,3 +37,26 @@ test("the Mac's bound covers the slow records seen and stays under the hub's 20 
   assert.ok(DELIVER_CONFIRM_MS > 10600, 'records have come 10.6 s after the keys on a starved Mac');
   assert.ok(DELIVER_CONFIRM_MS < 20000, 'the hub and data-layer fail over after 20 s of silence');
 });
+
+const queueOp = (o) => JSON.stringify({ type: 'queue-operation', operation: 'enqueue', ...o }) + '\n';
+
+test('a typed message queued behind a turn without its text counts as submitted', async () => {
+  const file = tmp();
+  const from = fs.statSync(file).size;
+  setTimeout(() => fs.appendFileSync(file, queueOp({})), 100);
+  assert.equal(await awaitSubmitted(file, from, 'my words', 3000, { queued: true }), true);
+});
+
+test('a queued background-task notice, or a dequeue, is not the typed message', async () => {
+  const file = tmp();
+  const from = fs.statSync(file).size;
+  fs.appendFileSync(file, queueOp({ content: '<task-notification>done</task-notification>' }) + queueOp({ operation: 'dequeue' }));
+  assert.equal(await awaitSubmitted(file, from, 'my words', 300, { queued: true }), false);
+});
+
+test('a text-free enqueue is no receipt for anything but a typed message', async () => {
+  const file = tmp();
+  const from = fs.statSync(file).size;
+  fs.appendFileSync(file, queueOp({}));
+  assert.equal(await awaitSubmitted(file, from, 'New name', 300), false);
+});

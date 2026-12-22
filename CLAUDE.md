@@ -520,7 +520,7 @@ they confirm it is one contract, in `orchestrator/src/handoff.js`:
   ("Enter", "Up") is sent as that key.
 - **"Sent" is reported only once the transcript has it** (`awaitSubmitted`). Claude Code writes a
   `user` record at once when idle, and a `queue-operation` enqueue carrying the text at once when a turn
-  is running — a busy session queues a typed message just as it does one from Remote Control, so there is
+  is running (now and then with no text, just after a launch; `queued` accepts that form) — a busy session queues a typed message just as it does one from Remote Control, so there is
   nothing to wait for. Unconfirmed after 8s, the Pi presses Enter once more and waits 8s again; the Mac
   presses nothing and waits 15s (`DELIVER_CONFIRM_MS`, under the hub's 20s verdict wait), because on a
   disk- and swap-starved Mac the record has come 10s after the keys. An

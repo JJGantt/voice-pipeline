@@ -114,10 +114,10 @@ export async function typeInto(target, text, { expect = null, cmd = null } = {})
   await new Promise((r) => setTimeout(r, 300));
   await exec('tmux', ['send-keys', '-t', target, 'Enter'], { timeout: 10000 });
   const want = expect || line;
-  if (await awaitSubmitted(s.transcriptPath, from, want)) return `sent ${text.length} chars to ${target}`;
+  if (await awaitSubmitted(s.transcriptPath, from, want, undefined, { queued: !expect })) return `sent ${text.length} chars to ${target}`;
 
   await exec('tmux', ['send-keys', '-t', target, 'Enter'], { timeout: 10000 });
-  if (await awaitSubmitted(s.transcriptPath, from, want)) {
+  if (await awaitSubmitted(s.transcriptPath, from, want, undefined, { queued: !expect })) {
     return `sent ${text.length} chars to ${target} (on a second Enter)`;
   }
   throw new Error(`typed into ${target} but it never reached the transcript — likely sitting unsent in the composer`);
