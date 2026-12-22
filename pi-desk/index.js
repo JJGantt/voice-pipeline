@@ -75,6 +75,7 @@ const LAST_SEEN_REFRESH_MS = 10 * 60 * 1000;
 // callers that fall back to a tight poll burn ~20k reads a day without noticing.
 import { watchTable } from '../orchestrator/src/realtime.js';
 import { missedByChannel } from './heard.js';
+import { takeBack, unansweredSince } from './macConfirm.js';
 import { streak } from '../orchestrator/src/streak.js';
 import { startLive } from '../orchestrator/src/live.js';
 import { pullFailure, dropUpstreamDuplicates, syncCheckout } from '../orchestrator/src/pullfail.js';
@@ -348,24 +349,15 @@ async function sendCommand(kind, payload) {
   return id;
 }
 
-// A command for the Mac expects an answer: an awake Mac claims it (pending -> running) within seconds.
-// Its presence row takes 90 s to go stale, so a Mac that has just frozen or crashed still looks awake
-// when the command is sent, and the command would sit until the Mac came back. One still pending after
-// MAC_CONFIRM_MS is taken back (conditional on it still being pending, so a Mac that claims it at the
-// last moment keeps it) and sent to Fly. That is a fallback catching a failure, so it is an error.
+// One still pending after MAC_CONFIRM_MS is taken back and sent to Fly (macConfirm.js). That is a fallback
+// catching a failure, so it is an error.
 const MAC_CONFIRM_MS = 20_000;
 function confirmMac(id, kind, payload) {
+  const seconds = MAC_CONFIRM_MS / 1000;
   const t = setTimeout(async () => {
     try {
-      const won = await sb(`desk_commands?id=eq.${id}&status=eq.pending`, {
-        method: 'PATCH', headers: { Prefer: 'return=representation' },
-        body: JSON.stringify({ status: 'error', detail: `rerouted: no answer from the Mac in ${MAC_CONFIRM_MS / 1000}s`,
-                               updated: new Date().toISOString() }),
-      });
-      if (!won?.length) return;   // the Mac took it
-      // `path` is the Mac's own layout; Fly resolves the project by name.
-      const to = await sendCommand(kind, { ...payload, path: undefined, target: 'fly' });
-      console.error(`[pi-desk] ${kind} ${id} for the Mac had no answer in ${MAC_CONFIRM_MS / 1000}s — sent to Fly as ${to}`);
+      const to = await takeBack({ id, kind, payload }, { sb, send: sendCommand, worker: WORKER, seconds });
+      if (to) console.error(`[pi-desk] ${kind} ${id} for the Mac had no answer in ${seconds}s — sent to Fly as ${to}`);
     } catch (e) {
       console.error(`[pi-desk] ${kind} ${id} for the Mac had no answer, and sending it to Fly failed:`, e.message);
     }
@@ -835,7 +827,8 @@ async function reapIdleSessions(residents) {
 async function macIsAwake(ifUnsure = true, agent = 'claude') {
   try {
     const rows = await sb('worker_presence?worker=eq.desk&select=last_seen,info');
-    return presenceReady(rows?.[0], { staleS: MAC_STALE_S, agent });
+    if (!presenceReady(rows?.[0], { staleS: MAC_STALE_S, agent })) return false;
+    return !(await unansweredSince(rows[0].last_seen, sb));
   } catch (e) {
     // Routing assumes the Mac has it rather than double-launch; a hand-off assumes not.
     console.warn(`[pi-desk] reading the Mac's presence (assuming ${ifUnsure ? 'awake' : 'not'}):`, e.message);

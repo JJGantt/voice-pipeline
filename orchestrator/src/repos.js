@@ -24,6 +24,7 @@ import { codexReady } from './codex.js';
 import { config } from './config.js';
 import { upsertRepos, pruneRepos, heartbeatDesk } from './supabase.js';
 import { loginExpiresAt } from './login.js';
+import { noteBeat } from './missed.js';
 
 
 const execFileP = promisify(execFile);
@@ -140,6 +141,7 @@ async function beat() {
     // `codex`: whether a Codex session can start here (data-layer routes agent=codex on it).
     await heartbeatDesk('desk', { host: os.hostname(), login_expires_at: loginExpiresAt(), codex: codexReady() });
     failingSince = null;
+    noteBeat();
   } catch (e) {
     const cause = e.cause ? ` (${e.cause.code || e.cause.message || e.cause})` : '';
     // A warning: the wake from sleep fails this once, and the exit below is the report for a streak.

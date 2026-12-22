@@ -219,12 +219,13 @@ export async function abandonedClaims(worker, olderThanIso) {
 }
 
 /**
- * Commands meant for this Mac that the dispatcher took back unclaimed since `sinceIso` (data-layer desk.ts
- * `settle` cancels with "no answer from the Mac in Ns" and routes the work on).
+ * Commands meant for this Mac that were taken back unclaimed since `sinceIso`. The detail holds "no answer
+ * from the Mac in Ns" after a prefix that depends on who took it back (data-layer desk.ts and the hub:
+ * `rerouted: …`; pi-desk macConfirm.js: `handed to Fly as <id> — …`), so it is matched anywhere.
  */
 export async function missedCommands(sinceIso) {
   const res = await fetch(
-    `${base()}/desk_commands?created=gt.${encodeURIComponent(sinceIso)}&detail=like.${encodeURIComponent('no answer from the Mac*')}`
+    `${base()}/desk_commands?created=gt.${encodeURIComponent(sinceIso)}&payload->>target=eq.mac&detail=like.${encodeURIComponent('*no answer from the Mac*')}`
       + '&select=id,kind,created',
     { headers: headers() });
   if (!res.ok) throw new Error(`missedCommands ${res.status}: ${await res.text()}`);
