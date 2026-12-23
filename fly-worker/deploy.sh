@@ -18,7 +18,7 @@ cp -R $DL/src data-layer/src
 cp $VP/mcp-voice/package.json $VP/mcp-voice/package-lock.json mcp-voice/ 2>/dev/null || true
 cp -R $VP/mcp-voice/src mcp-voice/src
 cp $GV/govee_mcp.py $GV/sbauth.py govee-mcp/
-cp $GM/gmail_mcp.py gmail-mcp/   # the script only: its .env holds the credential, which Fly keeps as secrets
+cp $GM/gmail_mcp.py $GM/google_http.py gmail-mcp/   # the script and its module only: its .env holds the credential, which Fly keeps as secrets
 cp $VP/worker/worker.py worker.py
 cp $VP/shared/voicesign.py voicesign.py   # the voice request signer, beside worker.py on sys.path
 cp -R $VP/worker/voice_worker voice_worker && rm -rf voice_worker/__pycache__
