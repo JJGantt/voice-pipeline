@@ -45,3 +45,25 @@ export async function unansweredSince(lastSeen, sb) {
     + `&detail=like.${encodeURIComponent(`*${UNANSWERED}*`)}&select=id&limit=1`);
   return !!rows?.length;
 }
+
+/** The Mac beats every 30 s, so one that is up beats within this long of any moment (as awakeAt in
+ *  orchestrator/src/missed.js). */
+export const BEAT_WAIT_MS = 45_000;
+
+/**
+ * Report a command sent at `sentAt` and taken back, once a Mac that was up would have beaten again. No beat
+ * since: it was asleep (a dark wake's one beat drew the command) and the fallback did its job, an
+ * occurrence (console.warn). A beat since, or no way to tell: it was up and not claiming, an error.
+ */
+export async function reportUnanswered(what, sentAt, { sb, sleep, now = Date.now, log = console }) {
+  await sleep(Math.max(0, sentAt + BEAT_WAIT_MS - now()));
+  let seen;
+  try {
+    seen = Date.parse((await sb('worker_presence?worker=eq.desk&select=last_seen'))?.[0]?.last_seen);
+  } catch (e) {
+    log.error(`${what} (reading whether the Mac was up failed: ${e.message})`);
+    return;
+  }
+  if (seen < sentAt) log.warn(`${what}; the Mac was asleep, no beat since it was sent`);
+  else log.error(what);
+}

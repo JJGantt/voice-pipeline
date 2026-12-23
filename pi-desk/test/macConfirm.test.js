@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { takeBack, unansweredSince } from '../macConfirm.js';
+import { BEAT_WAIT_MS, reportUnanswered, takeBack, unansweredSince } from '../macConfirm.js';
 
 /** One desk_commands row behind the PostgREST calls takeBack makes. */
 function table(status) {
@@ -53,4 +53,27 @@ test('the Mac counts as away once it has missed a command since its last beat', 
   assert.equal(q.get('created'), 'gt.2026-12-22 19:52:36.958+00');
   assert.equal(q.get('detail'), 'like.*no answer from the Mac*');
   assert.equal(await ask([]), false);
+});
+
+/** What reportUnanswered logs for a command sent at `SENT` and taken back 20 s later. */
+const SENT = Date.parse('2026-12-23T00:23:42Z');
+async function report(read) {
+  const out = [], slept = [];
+  await reportUnanswered('no answer', SENT, {
+    sb: read, now: () => SENT + 20_000, sleep: async (ms) => { slept.push(ms); },
+    log: { warn: (m) => out.push(['warn', m]), error: (m) => out.push(['error', m]) },
+  });
+  assert.deepEqual(slept, [BEAT_WAIT_MS - 20_000], 'waits for the beat an awake Mac would send');
+  assert.equal(out.length, 1);
+  return out[0][0];
+}
+
+test('a command missed by a sleeping Mac is an occurrence', async () => {
+  assert.equal(await report(async () => [{ last_seen: '2026-12-23 00:23:09.96+00' }]), 'warn');
+});
+
+test('a command missed by a Mac still beating, or of unknown state, is an error', async () => {
+  assert.equal(await report(async () => [{ last_seen: '2026-12-23 00:24:10+00' }]), 'error');
+  assert.equal(await report(async () => []), 'error');
+  assert.equal(await report(async () => { throw new Error('503'); }), 'error');
 });

@@ -225,8 +225,10 @@ work in front of him, and a closed lid or a Wi-Fi drop must not take it away.
 Every command pi-desk sends to the Mac (a hand-off, a transfer, a moved resume) must be claimed within
 20 s (`confirmMac`, `pi-desk/macConfirm.js`): the Mac's presence row takes 90 s to go stale, so a Mac that
 has just frozen, or gone back to sleep after a few seconds' dark wake, still looks awake, and a command left
-for it waits until it comes back. One still pending is claimed (`status=eq.pending`), sent to Fly, reported
-as an error, and answered `handed to Fly as <id> — no answer from the Mac in 20s`. It must end as a handoff,
+for it waits until it comes back. One still pending is claimed (`status=eq.pending`), sent to Fly,
+and answered `handed to Fly as <id> — no answer from the Mac in 20s`. It is reported 45 s after it was sent
+(`reportUnanswered`): an occurrence when the Mac has not beaten since (asleep), an error when it has, or when
+that cannot be read (up and not claiming). It must end as a handoff,
 never an `error`: the dispatcher following that command reads an error as a refusal and starts the work on
 Fly a second time. Until the Mac beats again, pi-desk treats it as away (`unansweredSince`).
 

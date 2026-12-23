@@ -75,7 +75,7 @@ const LAST_SEEN_REFRESH_MS = 10 * 60 * 1000;
 // callers that fall back to a tight poll burn ~20k reads a day without noticing.
 import { watchTable } from '../orchestrator/src/realtime.js';
 import { missedByChannel } from './heard.js';
-import { takeBack, unansweredSince } from './macConfirm.js';
+import { reportUnanswered, takeBack, unansweredSince } from './macConfirm.js';
 import { streak } from '../orchestrator/src/streak.js';
 import { startLive } from '../orchestrator/src/live.js';
 import { pullFailure, dropUpstreamDuplicates, syncCheckout } from '../orchestrator/src/pullfail.js';
@@ -349,15 +349,19 @@ async function sendCommand(kind, payload) {
   return id;
 }
 
-// One still pending after MAC_CONFIRM_MS is taken back and sent to Fly (macConfirm.js). That is a fallback
-// catching a failure, so it is an error.
+// One still pending after MAC_CONFIRM_MS is taken back and sent to Fly (macConfirm.js), and reported: an
+// error when the Mac was up, an occurrence when it was asleep.
 const MAC_CONFIRM_MS = 20_000;
 function confirmMac(id, kind, payload) {
   const seconds = MAC_CONFIRM_MS / 1000;
+  const sentAt = Date.now();
   const t = setTimeout(async () => {
     try {
       const to = await takeBack({ id, kind, payload }, { sb, send: sendCommand, worker: WORKER, seconds });
-      if (to) console.error(`[pi-desk] ${kind} ${id} for the Mac had no answer in ${seconds}s — sent to Fly as ${to}`);
+      if (to) {
+        await reportUnanswered(`[pi-desk] ${kind} ${id} for the Mac had no answer in ${seconds}s — sent to Fly as ${to}`,
+          sentAt, { sb, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
+      }
     } catch (e) {
       console.error(`[pi-desk] ${kind} ${id} for the Mac had no answer, and sending it to Fly failed:`, e.message);
     }
