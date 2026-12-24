@@ -35,6 +35,7 @@ import { sessionOf, backgroundOf } from './discover.js';
 import { liveCodexSessions, codexSessionOf } from './codex.js';
 import fs from 'node:fs';
 import { streak } from './streak.js';
+import { markTurnStart } from './turnStart.js';
 
 // A tab is opened, the shell starts, then claude starts. Ending a session that is still coming up
 // would delete a job the instant it was dispatched.
@@ -612,8 +613,7 @@ function watchHooks() {
         .finally(() => { setTimeout(tickSoon, BACKGROUND_SETTLE_MS); runAfterTurn(id); });
     },
     (id, at) => {
-      patchDeskSession(id, { working: true, active_at: at })
-        .catch((e) => console.error('[desk-sessions] turn-start patch:', e.message));
+      markTurnStart('[desk-sessions]', () => patchDeskSession(id, { working: true, active_at: at }), tickSoon);
     },
     (id, tail) => Promise.all([closeAfterTurn(id, tail), moveAfterTurn(id, tail)]),
     mirrorAsWritten];

@@ -52,6 +52,7 @@ import { createRequire } from 'node:module';
 import { setupCgroups, limitSession, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
 import { syncSessionWatch, watchTranscript, reportTurnEnd, expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { relayFirstReply } from '../orchestrator/src/relay.js';
+import { markTurnStart } from '../orchestrator/src/turnStart.js';
 
 // Shared with the Mac rather than reimplemented: both halves of a transfer must agree byte for
 // byte on what a mirrored transcript is.
@@ -1802,10 +1803,10 @@ function watchHooks() {
         .finally(() => setTimeout(reconcileSoon, 1500));
     },
     (id, at) => {
-      sb(`desk_sessions?id=eq.${encodeURIComponent(id)}`, {
+      markTurnStart('[pi-desk]', () => sb(`desk_sessions?id=eq.${encodeURIComponent(id)}`, {
         method: 'PATCH', headers: { Prefer: 'return=minimal' },
         body: JSON.stringify({ working: true, active_at: at }),
-      }).catch((e) => console.error('[pi-desk] turn-start patch:', e.message));
+      }), reconcileSoon);
     },
     (id, tail) => Promise.all([closeAfterTurn(id, tail), moveAfterTurn(id, tail)]),
     mirrorAsWritten,
