@@ -447,7 +447,7 @@ both machines) parks it once that turn's reply has been reported and the transcr
 status-hub `docs/SESSIONS.md` has the details.
 
 **Every session the Mac launches or resumes in the background runs headless in tmux**, on a private
-server (`tmux -L desk`, config `orchestrator/tmux.conf`), the way the Pi and Fly run theirs
+server (socket `~/.local/state/voice-orchestrator/desk.sock`, config `orchestrator/tmux.conf`), the way the Pi and Fly run theirs
 (`orchestrator/src/tmux.js`). Nothing opens on the screen. The pane's tty is the row's `tty`, and `sendToTty`, `closeTabForTty`,
 `closeHuskForTty`, `interruptTty` and `screenOfTty` route a tty on that server to tmux. A session Jared
 opens by hand in Terminal (`origin = adopted`), and one launched to be shown, runs in its own Terminal
@@ -463,17 +463,19 @@ Terminal window is just brought to the front (`focusTty`). A restart would cut a
 asked for mid-turn is made when that turn ends (`onTurnEnd` in `deskSessions.js`, held in memory: an
 orchestrator restart in between drops it). A hand-opened (adopted) session is never sent to the
 background. The desk tmux server outlives an orchestrator restart (measured: a server started by a
-launchd job survives that job being stopped). Watch a headless one from a shell with `tmux -L desk
-attach -t <mac-…>`; `tmux.conf` turns the mouse on because, attached, the wheel otherwise reaches
+launchd job survives that job being stopped). Watch a headless one from a shell with
+`tmux -S ~/.local/state/voice-orchestrator/desk.sock attach -t <mac-…>`; `tmux.conf` turns the mouse on because, attached, the wheel otherwise reaches
 Claude Code as arrow keys, which it reads as prompt history.
 
-**A tmux server outlives its socket file.** Delete `/private/tmp/tmux-501/desk` (or the Pi's
+**A tmux server outlives its socket file.** Delete the Mac's `desk.sock` (or the Pi's
 `/tmp/tmux-1000/default`) and every client answers `no server running` while the server and every
 session on it run on, unreachable: on the Mac a follow-up falls through to the Terminal path and fails
 `no tab with tty`, and on the Pi liveness would read an empty machine. So a `no server running` answer
 is checked before it is believed: `reviveLostSocket` (`orchestrator/src/tmux.js`; pi-desk's
 `listHubSessions`) looks for a live detached server on that socket, sends it SIGUSR1 (tmux recreates its
 socket), reports it as an error, and runs the command once more. By hand: `kill -USR1 <server pid>`.
+The Mac's socket is in the home folder because tmux's default, `/private/tmp/tmux-501`, gets deleted
+under a running server (seen twice; macOS's own cleaning of `/private/tmp` is the likely cause).
 
 Every tmux call runs with `-u` and a UTF-8 `LANG`: launchd gives the orchestrator no locale, and
 without one tmux prints a tab in a `-F` format as `_` (the pane lookup then misses and a follow-up

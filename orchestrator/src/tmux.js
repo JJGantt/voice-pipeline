@@ -8,28 +8,34 @@
 // session, and only the things done TO a tty differ: typing into it, closing it, clearing its husk,
 // reading its screen. Each of those in applescript.js asks `tmuxNameForTty` first.
 //
-// A private server (`-L desk`) with its own config (../tmux.conf) keeps these apart from any tmux
-// Jared runs by hand and from his ~/.tmux.conf. From a shell: `tmux -L desk attach -t <mac-…>`.
+// A private server on its own socket (SOCKET) with its own config (../tmux.conf) keeps these apart from
+// any tmux Jared runs by hand and from his ~/.tmux.conf. From a shell:
+// `tmux -S ~/.local/state/voice-orchestrator/desk.sock attach -t <mac-…>`.
 import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileP = promisify(execFile);
-export const SOCKET = 'desk';
+// In the home folder, never tmux's default /private/tmp/tmux-<uid>: that folder has been deleted while the
+// server ran (macOS clears old files from /private/tmp), which leaves every session unreachable.
+export const SOCKET = path.join(os.homedir(), '.local/state/voice-orchestrator/desk.sock');
 
 // launchd gives the orchestrator no locale, and without a UTF-8 one tmux prints a tab in a format as
 // `_` and mangles non-ASCII text pasted into a session. `-u` and LANG fix both; the server hands LANG
 // on to every pane, so claude there runs in UTF-8 as it does in a Terminal tab.
 const env = { ...process.env, LANG: process.env.LANG || 'en_US.UTF-8' };
 const CONF = new URL('../tmux.conf', import.meta.url).pathname;
-const base = ['-u', '-L', SOCKET, '-f', CONF];
+const base = ['-u', '-S', SOCKET, '-f', CONF];
 const runTmux = (args) => execFileP('tmux', [...base, ...args], { timeout: 10000, env })
   .then((r) => r.stdout.trim());
 
 export const NO_SERVER = /no server running|error connecting/i;
 
 /**
- * Pids of live tmux SERVERS on socket `label` (`-L <label>`; null for the default socket) in `ps -ax
- * -o pid=,command=` output. A server keeps the argv of the detached `new-session -d` that started it;
+ * Pids of live tmux SERVERS on socket `label` (a path for `-S <path>`, a name for `-L <name>`, null for
+ * the default socket) in `ps -ax -o pid=,command=` output. A server keeps the argv of the detached `new-session -d` that started it;
  * the client that ran that command exits at once, so only servers match. Nothing attached (a hand-run
  * `tmux attach` or a `new-session` without -d) matches, which matters because SIGUSR1 kills a client.
  */
@@ -43,8 +49,9 @@ export function serverPidsIn(psOut, label) {
     const ni = argv.indexOf('new-session');
     if (ni < 0 || !argv.slice(ni).includes('-d')) continue;
     const head = argv.slice(0, ni);
+    const si = head.indexOf('-S'); // tmux takes -S over -L
     const li = head.indexOf('-L');
-    const sock = li >= 0 ? head[li + 1] : (head.includes('-S') ? undefined : null);
+    const sock = si >= 0 ? head[si + 1] : li >= 0 ? head[li + 1] : null;
     if (sock === label) pids.push(Number(m[1]));
   }
   return pids;
@@ -104,6 +111,7 @@ export async function tmuxNameForTty(tty) {
  * session ends when the command does: there is no shell left behind to clear.
  */
 export async function runInTmux(name, shellCmd) {
+  fs.mkdirSync(path.dirname(SOCKET), { recursive: true, mode: 0o700 }); // tmux does not make it for -S
   await tmux(['new-session', '-d', '-s', name, '-x', '200', '-y', '50', '--', '/bin/zsh', '-lic', shellCmd]);
   const tty = await tmux(['display-message', '-p', '-t', `=${name}:`, '#{pane_tty}']);
   return `tmux\t${tty}`;
@@ -113,7 +121,7 @@ export async function runInTmux(name, shellCmd) {
  * Put `text` in tmux paste buffer `buf`, read from stdin (`load-buffer -`). Never `set-buffer <text>`:
  * a command's arguments travel to the tmux server in one message, which tmux caps at about 16 KB, so a
  * long dictated follow-up fails with "command too long". stdin has no such limit. `baseArgs` picks the
- * server (the Mac's private `-L desk`; pi-desk passes none, for the default one).
+ * server (the Mac's private SOCKET; pi-desk passes none, for the default one).
  */
 export function loadTmuxBuffer(baseArgs, buf, text, { env: e = env, timeout = 10000 } = {}) {
   return new Promise((resolve, reject) => {
