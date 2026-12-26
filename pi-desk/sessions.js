@@ -19,7 +19,7 @@ import { expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { stopTurn } from '../orchestrator/src/interrupt.js';
 import { removeSessionCgroup } from './cgroups.js';
 import { loadTmuxBuffer, reviveLostSocket } from '../orchestrator/src/tmux.js';
-import { listHubSessions } from './tmuxlist.js';
+import { listHubSessions, listPanes } from './tmuxlist.js';
 
 const exec = promisify(execFile);
 
@@ -46,23 +46,13 @@ export async function liveSessions() {
 
   const out = [];
   for (const { n: name, created } of names) {
-    let alive = false, pid = null, agent = null;
-    try {
-      const { stdout: panes } = await exec('tmux', ['list-panes', '-t', name, '-F', '#{pane_current_command} #{pane_pid}'], { timeout: 10000 });
-      // tmux keeps the shell alive after claude exits, so "the session exists" is a different
-      // question from "claude is in it". Only the latter counts as live. launch.sh `exec`s claude, so
-      // the pane's own process IS claude — the pid its session record is filed under.
-      // A Codex session (launch-codex.sh) shows as `node`: `codex` is a node wrapper around the native
-      // binary, and the wrapper is what the launcher exec'd. codex.js finds the rollout under it.
-      const hit = panes.split('\n').map((l) => l.trim().split(' ')).find(([c]) => AGENT_OF[c]);
-      if (hit) { alive = true; pid = Number(hit[1]) || null; agent = AGENT_OF[hit[0]]; }
-    } catch (e) {
-      // The session ending between the two calls is the normal way to get here.
-      if (!/can't find session|no server running|error connecting/i.test(String(e.stderr || ''))) {
-        console.warn('[pi-desk] tmux list-panes for %s failed:', name, e.message);
-      }
-      alive = false;
-    }
+    // tmux keeps the shell alive after claude exits, so "the session exists" is a different
+    // question from "claude is in it". Only the latter counts as live. launch.sh `exec`s claude, so
+    // the pane's own process IS claude — the pid its session record is filed under.
+    // A Codex session (launch-codex.sh) shows as `node`: `codex` is a node wrapper around the native
+    // binary, and the wrapper is what the launcher exec'd. codex.js finds the rollout under it.
+    const hit = (await listPanes(exec, name)).find(({ command }) => AGENT_OF[command]);
+    const alive = !!hit, pid = hit?.pid || null, agent = hit ? AGENT_OF[hit.command] : null;
     out.push({ name, alive, created, pid, agent });
   }
   return out;

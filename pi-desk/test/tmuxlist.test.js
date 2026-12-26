@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { listHubSessions } from '../tmuxlist.js';
+import { listHubSessions, listPanes } from '../tmuxlist.js';
 
 const fail = (stderr, extra = {}) => Object.assign(new Error('Command failed: tmux list-sessions'), { stderr, ...extra });
 const quiet = { retryMs: 0, warn: () => {} };
@@ -29,4 +29,24 @@ test('a failure that persists throws instead of reading as no sessions', async (
   let calls = 0;
   await assert.rejects(listHubSessions(async () => { calls++; throw fail(''); }, quiet), /failed twice/);
   assert.equal(calls, 2);
+});
+
+const paneFails = (stderr) => Object.assign(new Error('Command failed'), { stderr });
+
+test('panes answer their command and pid', async () => {
+  assert.deepEqual(await listPanes(async () => ({ stdout: 'claude 4242\n' }), 'hub-a'), [{ command: 'claude', pid: 4242 }]);
+});
+
+test('a session that ended since it was listed has no panes', async () => {
+  assert.deepEqual(await listPanes(async () => { throw paneFails("can't find session: hub-a"); }, 'hub-a'), []);
+});
+
+test('a pane read that fails once is retried', async () => {
+  let n = 0;
+  const run = async () => { if (!n++) throw paneFails(''); return { stdout: 'claude 1' }; };
+  assert.equal((await listPanes(run, 'hub-a', { retryMs: 0, warn() {} })).length, 1);
+});
+
+test('a pane read that keeps failing throws instead of reading as a finished session', async () => {
+  await assert.rejects(listPanes(async () => { throw paneFails(''); }, 'hub-a', { retryMs: 0, warn() {} }), /failed twice/);
 });
