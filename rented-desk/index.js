@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { starter, readNote, sandboxed } from './claude.js';
 import { database } from './db.js';
 import { Host } from './host.js';
+import { loginExpiresAt } from '../orchestrator/src/login.js';
 import { workspace } from './work.js';
 
 const ops = createRequire(import.meta.url)('../orchestrator/src/ops_report.cjs');
@@ -33,7 +34,7 @@ async function freePct() {
   catch (e) { console.error(`[rented-desk] reading free memory: ${e.message}`); return null; }
 }
 const start = starter({ home: HOME, bin: path.join(HOME, '.local/bin/claude'), gitBin: git, note: readNote() });
-const host = new Host({ db, start, work, freePct });
+const host = new Host({ db, start, work, freePct, loginExpires: loginExpiresAt });
 
 // A pass that fails is done again by the next one, so one failure is a warning and the second in a row an error.
 let bad = 0;
@@ -54,6 +55,7 @@ const listen = () => {
 };
 
 await db.signIn();
+await work.warm();      // the first fetch of the repo takes minutes, which no sender waits for
 await host.recover();
 await listen();
 console.log('[rented-desk] up');

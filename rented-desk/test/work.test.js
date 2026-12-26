@@ -42,12 +42,19 @@ test('its commits are sent as a bundle that applies on main, once each', async (
   commit(dir, 'c');
   const sha = g(dir, 'rev-parse', 'HEAD');
   assert.equal(await w.work.handBack(id), `bin/take-rented ${id} (1 commit, ${sha.slice(0, 12)})`);
-  await w.work.handBack(id);
+  assert.equal(await w.work.handBack(id), null);
   assert.deepEqual(w.up.map(([n]) => n), [`${id}/${sha}.bundle`]);
   const f = path.join(w.root, 'x.bundle');
   fs.writeFileSync(f, w.up[0][1]);
   g(w.remote, 'fetch', '-q', f, 'refs/heads/rented:refs/heads/back');
   assert.equal(g(w.remote, 'rev-parse', 'back'), sha);
+});
+test('a first fetch cut off half way is started again', async (t) => {
+  const w = world(t);
+  fs.mkdirSync(path.join(w.root, 'w/non-local-frame.git.new'), { recursive: true });
+  fs.writeFileSync(path.join(w.root, 'w/non-local-frame.git.new/HEAD'), 'half');
+  await w.work.warm();
+  assert.ok(fs.existsSync(path.join(await w.work.prepare(randomUUID()), 'a')));
 });
 test('work left uncommitted is said, not sent', async (t) => {
   const w = world(t);

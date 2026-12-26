@@ -17,12 +17,12 @@ export const LATE_MS = 120e3;               // its sender took it to another mac
 
 export class Host {
   /**
-   * db: claim() finish(id, ok, detail) publish(session, {resident, working, answers, reply}) sessions() beat(n, memPct)
-   * start({session, model, resume, dir}, on) -> {send(id, text), interrupt(), stop()}; on = {took(id), result(text), exit(why)}
+   * db: claim() finish(id, ok, detail) publish(session, {resident, working, answers, reply}) sessions() beat(n, memPct, loginExpires)
+   * start({session, model, resume, dir}, on) -> {send(id, text), interrupt(), stop()}; on = {took(id), result(text, failed), exit(why)}
    * work: prepare(session) -> dir; handBack(session) -> a label for what was handed back, or null
    */
-  constructor({ db, start, work, freePct, log = console, now = Date.now, signers }) {
-    Object.assign(this, { db, start, work, freePct, log, now, signers });
+  constructor({ db, start, work, freePct, loginExpires = () => null, log = console, now = Date.now, signers }) {
+    Object.assign(this, { db, start, work, freePct, loginExpires, log, now, signers });
     this.running = new Map();   // session -> {proc, sent: [ids], last, working, at, model}
     this.draining = null;
     this.again = false;
@@ -87,6 +87,7 @@ export class Host {
       }
       case 'interrupt_session':
         if (!live) throw new Error('that session is not running');
+        live.interrupted = live.working;
         live.proc.interrupt();
         return 'stopped its turn';
       case 'end_session':
@@ -101,6 +102,8 @@ export class Host {
 
   async room() {
     const no = (why) => Object.assign(new Error(why), { shortage: true });
+    const ends = this.loginExpires();
+    if (!ends || Date.parse(ends) < this.now()) throw new Error(ends ? 'its Claude login has expired' : 'it has no Claude login');
     if (this.running.size >= MAX_SESSIONS) {
       const idle = [...this.running].filter(([, s]) => !s.working).sort((a, b) => a[1].at - b[1].at)[0];
       if (!idle) throw no(`${MAX_SESSIONS} sessions are working here`);
@@ -115,7 +118,7 @@ export class Host {
     const s = { sent: [], last: null, working: false, at: this.now(), stopping: false };
     s.proc = this.start({ session, dir, resume, model: MODELS.includes(model) ? model : 'opus' }, {
       took: (id) => { s.last = id; s.sent = s.sent.filter((x) => x !== id); },
-      result: (text) => this.turnEnded(session, s, text),
+      result: (text, failed) => this.turnEnded(session, s, text, failed),
       exit: (why) => this.exited(session, s, why),
     });
     this.running.set(session, s);
@@ -135,7 +138,11 @@ export class Host {
   }
 
   /** A turn finished: what it committed is handed back first, so the published reply can name it. */
-  async turnEnded(session, s, text) {
+  async turnEnded(session, s, text, failed = false) {
+    // A stopped turn ends as an error, with a diagnostic for its text.
+    if (failed && s.interrupted) text = 'Stopped';
+    else if (failed) this.log.error(`[rented-desk] ${session}: claude answered an error: ${String(text).slice(0, 300)}`);
+    s.interrupted = false;
     const answers = s.last ?? s.sent.shift() ?? null;
     s.last = null;
     s.working = s.sent.length > 0;      // words it has not read yet start another turn
@@ -163,7 +170,7 @@ export class Host {
   /** The loop: park what has gone quiet, say the machine is here. Returns once the beat is written. */
   async tick() {
     for (const [id, s] of [...this.running]) if (!s.working && this.now() - s.at > IDLE_MS) await this.close(id, 'idle');
-    await this.db.beat(this.running.size, 100 - ((await this.freePct()) ?? 100));
+    await this.db.beat(this.running.size, 100 - ((await this.freePct()) ?? 100), this.loginExpires());
   }
 
   /** After a start: a session cut off in the middle of a turn carries on, and an idle one is parked. */

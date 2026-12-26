@@ -34,7 +34,7 @@ export function database(env, { create = createClient, log = console, now = Date
     publish: (session, { resident, working, answers = null, reply = null }) =>
       rpc('session', { p_session: session, p_resident: resident, p_working: working, p_answers: answers, p_reply: reply }),
     sessions: async () => (await rpc('sessions')) || [],
-    beat: (n, memPct) => rpc('beat', { p_sessions: n, p_mem_pct: memPct }),
+    beat: (n, memPct, loginExpires) => rpc('beat', { p_sessions: n, p_mem_pct: memPct, p_login_expires_at: loginExpires }),
     upload: async (name, body) => {
       await signIn();
       const { error } = await sb.storage.from('rented-desk').upload(name, body, { contentType: 'application/octet-stream' });

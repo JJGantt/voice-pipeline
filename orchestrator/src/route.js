@@ -24,7 +24,7 @@ const FLY_WAKE_TIMEOUT_MS = Number(process.env.FLY_WAKE_TIMEOUT_MS || 120000);
 
 /** The desk worker each machine's consumer beats and claims as. */
 export const DESK_WORKER = { pi: 'pi-desk', mac: 'desk', fly: 'fly-desk' };
-export const MACHINE_OF_WORKER = { 'pi-desk': 'pi', desk: 'mac', 'fly-desk': 'fly' };
+export const MACHINE_OF_WORKER = { 'pi-desk': 'pi', desk: 'mac', 'fly-desk': 'fly', 'rented-desk': 'rented' };
 const NAME = { mac: 'the Mac', pi: 'the Pi', fly: 'Fly' };
 
 /** Start the Fly desk machine and resolve once it answers. Throws when it does not. */

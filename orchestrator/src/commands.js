@@ -710,7 +710,8 @@ async function drain() {
         }
         continue;
       }
-      if (ageS > config.COMMAND_TTL_S && target0 !== 'fly' && !(await deliverableHere(cmd))) {
+      // Nor one for the rented Mac, whose own host refuses it late (rented-desk/host.js).
+      if (ageS > config.COMMAND_TTL_S && target0 !== 'fly' && target0 !== 'rented' && !(await deliverableHere(cmd))) {
         if (await claimCommand(cmd.id)) {
           await sendToFly(cmd, `expired unrun — queued ${Math.round(ageS)}s before this machine saw it`, 'expired');
         }

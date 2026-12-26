@@ -14,6 +14,8 @@ test('no MCP server reaches it, and permissions are a list rather than skipped',
   assert.ok(a.includes('--strict-mcp-config'));
   assert.ok(!a.some((x) => /dangerous|bypass|mcp-config=|--mcp-config$/.test(x)));
   assert.equal(claudeEnv({ home: '/Users/jared', session: 's', gitBin: '/g/bin/git' }).ENABLE_CLAUDEAI_MCP_SERVERS, 'false');
+  const tools = a[a.indexOf('--tools') + 1].split(',');
+  for (const t of ['RemoteTrigger', 'SendMessage', 'PushNotification', 'CronCreate', 'SavePlugin']) assert.ok(!tools.includes(t), t);
   assert.ok(!settings.permissions.allow.some((x) => x.startsWith('mcp__')));
 });
 test('a resumed session resumes and a new one takes the id it is given', () => {

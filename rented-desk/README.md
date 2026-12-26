@@ -37,11 +37,14 @@ or contacts, signal another process, or send Apple events. The host's own git in
 checkout's config can name programs. The sandbox protects that Mac's other jobs from a session; it does not protect a
 session from the hosting company.
 
-A session there has no Remote Control, no MCP servers and no attachments, and its first reply is not posted into the hub
+A session there has no Remote Control, no MCP servers, no attachments and only the built-in tools `claude.js` names, and its first reply is not posted into the hub
 conversation (that takes a write to `voice_messages`). It never moves: its transcript is text that Mac wrote, and resuming it
 elsewhere would run it with the other machine's access, so the database refuses that.
 
 Errors go to the ops responder as `mac-rented` / `rented-desk`, which beats from the loop.
+
+Its beat is the `rented-desk` row of `worker_presence`, with `info.login_expires_at` as pi-desk's has it. Sessions read
+`~/CLAUDE.md` and `~/.claude/CLAUDE.md`, which `send-config.sh` puts there from claude-config's `shared/` and `rented/` alone.
 
 ## Working on it
 

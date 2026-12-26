@@ -13,13 +13,13 @@ const pubOf = (s) => crypto.createPublicKey(crypto.createPrivateKey({
 const signers = { hub: pubOf(seed(7)) };
 
 function world({ sessions = [], free = 80 } = {}) {
-  const w = { t: Date.now(), queue: [], finished: {}, rows: [], procs: [], errors: [], sessions, free, handed: null, beats: [] };
+  const w = { t: Date.now(), queue: [], finished: {}, rows: [], procs: [], errors: [], sessions, free, login: new Date(Date.now() + 864e5).toISOString(), handed: null, beats: [] };
   const db = {
     claim: async () => w.queue.splice(0),
     finish: async (id, ok, detail) => { w.finished[id] = { ok, detail }; return true; },
     publish: async (session, x) => { w.rows.push({ session, ...x }); return true; },
     sessions: async () => w.sessions,
-    beat: async (n, mem) => { w.beats.push([n, mem]); },
+    beat: async (n, mem, login) => { w.beats.push([n, mem, login]); },
   };
   const start = (opts, on) => {
     const p = { ...opts, on, sent: [], interrupts: 0, stopped: false,
@@ -28,7 +28,7 @@ function world({ sessions = [], free = 80 } = {}) {
     return p;
   };
   const work = { prepare: async (s) => `/work/${s}`, handBack: async () => { if (w.handed instanceof Error) throw w.handed; return w.handed; } };
-  w.host = new Host({ db, start, work, freePct: async () => w.free, now: () => w.t, signers,
+  w.host = new Host({ db, start, work, freePct: async () => w.free, loginExpires: () => w.login, now: () => w.t, signers,
     log: { log() {}, warn() {}, error: (m) => w.errors.push(m) } });
   w.send = async (kind, payload, over = {}) => {
     const row = { id: randomUUID(), kind, payload: { target: 'rented', ...payload }, created: new Date(w.t).toISOString() };
@@ -111,6 +111,14 @@ describe('room', () => {
     assert.equal(w.procs[0].stopped, true);
     assert.equal(w.host.running.has(first.id), false);
   });
+  test('with no Claude login, or one that has ended, it is turned away and reported', async () => {
+    for (const login of [null, new Date(Date.now() - 1e3).toISOString()]) {
+      const w = world();
+      w.login = login;
+      assert.match((await w.open()).detail, /Claude login/);
+      assert.deepEqual([w.procs.length, w.errors.length], [0, 1]);
+    }
+  });
   test('too little free memory turns it away', async () => {
     const w = world({ free: 10 });
     assert.match((await w.open()).detail, /10% of its memory/);
@@ -151,6 +159,15 @@ describe('a turn', () => {
     const { id } = await w.open();
     assert.equal((await w.send('interrupt_session', { session: rowId(id) })).ok, true);
     assert.deepEqual([w.procs[0].interrupts, w.host.running.size], [1, 1]);
+    await w.procs[0].on.result('[diagnostic]', true);
+    assert.deepEqual([w.rows.at(-1).reply, w.errors], ['Stopped', []]);
+  });
+  test('that claude fails by itself is reported, and what it said is the reply', async () => {
+    const w = world();
+    await w.open();
+    await w.procs[0].on.result('API error', true);
+    assert.equal(w.rows.at(-1).reply, 'API error');
+    assert.equal(w.errors.length, 1);
   });
 });
 
@@ -185,7 +202,7 @@ describe('closing and coming back', () => {
     w.t += IDLE_MS + 1;
     await w.host.tick();
     assert.equal(w.host.running.size, 0);
-    assert.deepEqual(w.beats, [[1, 20], [0, 20]]);
+    assert.deepEqual(w.beats, [[1, 20, w.login], [0, 20, w.login]]);
   });
   test('after a restart a cut-off turn carries on and is reported; an idle session is parked', async () => {
     const [busy, idle, parked] = [randomUUID(), randomUUID(), randomUUID()];

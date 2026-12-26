@@ -27,13 +27,19 @@ export function workspace({ root, git, remote, sshCommand, upload, confine = [],
   };
   const sent = new Map();
 
+  /** The one copy fetched from GitHub, which every checkout is made from. */
+  async function warm() {
+    fs.mkdirSync(path.join(root, 'sessions'), { recursive: true });
+    if (fs.existsSync(bare)) return;
+    fs.rmSync(`${bare}.new`, { recursive: true, force: true });      // one cut off half way
+    await exec(git, ['clone', '--bare', '-q', '--single-branch', '--branch', 'main', remote, `${bare}.new`], { env, timeout: 1800e3 });
+    fs.renameSync(`${bare}.new`, bare);
+  }
+
   return {
+    warm,
     async prepare(session) {
-      fs.mkdirSync(path.join(root, 'sessions'), { recursive: true });
-      if (!fs.existsSync(bare)) {
-        await exec(git, ['clone', '--bare', '-q', remote, `${bare}.new`], { env, timeout: 600e3 });
-        fs.renameSync(`${bare}.new`, bare);
-      }
+      await warm();
       const dir = dirOf(session);
       if (fs.existsSync(path.join(dir, '.git'))) return dir;
       await run(bare, 'fetch', '-q', '--no-tags', 'origin', '+refs/heads/main:refs/heads/main');
@@ -46,7 +52,7 @@ export function workspace({ root, git, remote, sshCommand, upload, confine = [],
       return dir;
     },
 
-    /** Send the commits `main` does not have. Returns the label its reply carries, or null when there are none. */
+    /** Send the commits `main` does not have. Returns the label its reply carries, or null when there is nothing new. */
     async handBack(session) {
       const dir = dirOf(session);
       if (!fs.existsSync(path.join(dir, '.git'))) return null;
@@ -55,18 +61,17 @@ export function workspace({ root, git, remote, sshCommand, upload, confine = [],
       const n = Number(await run(dir, 'rev-list', '--count', 'origin/main..HEAD'));
       if (!n) return uncommitted;
       const sha = await run(dir, 'rev-parse', 'HEAD');
-      if (sent.get(session) !== sha) {
-        const file = path.join(root, 'sessions', `${session}.bundle`);
-        await run(dir, 'update-ref', 'refs/heads/rented', sha);
-        await run(dir, 'bundle', 'create', '-q', file, 'origin/main..refs/heads/rented');
-        try {
-          const size = fs.statSync(file).size;
-          if (size > maxBytes) throw new Error(`the bundle is ${Math.round(size / 1048576)} MB, over the ${Math.round(maxBytes / 1048576)} MB it may be`);
-          await upload(`${session}/${sha}.bundle`, readPlain(file));
-        } finally { fs.rmSync(file, { force: true }); }
-        sent.set(session, sha);
-        log.log(`[rented-desk] ${session}: sent ${n} commit(s) up to ${sha.slice(0, 12)}`);
-      }
+      if (sent.get(session) === sha) return uncommitted;
+      const file = path.join(root, 'sessions', `${session}.bundle`);
+      await run(dir, 'update-ref', 'refs/heads/rented', sha);
+      await run(dir, 'bundle', 'create', '-q', file, 'origin/main..refs/heads/rented');
+      try {
+        const size = fs.statSync(file).size;
+        if (size > maxBytes) throw new Error(`the bundle is ${Math.round(size / 1048576)} MB, over the ${Math.round(maxBytes / 1048576)} MB it may be`);
+        await upload(`${session}/${sha}.bundle`, readPlain(file));
+      } finally { fs.rmSync(file, { force: true }); }
+      sent.set(session, sha);
+      log.log(`[rented-desk] ${session}: sent ${n} commit(s) up to ${sha.slice(0, 12)}`);
       return [`bin/take-rented ${session} (${n} commit${n === 1 ? '' : 's'}, ${sha.slice(0, 12)})`, uncommitted].filter(Boolean).join('\n');
     },
 

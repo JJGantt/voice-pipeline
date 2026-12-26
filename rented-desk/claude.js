@@ -11,10 +11,14 @@ const HERE = path.dirname(new URL(import.meta.url).pathname);
 /** The command that puts another under sandbox.sb. */
 export const sandboxed = (home) => ['/usr/bin/sandbox-exec', '-D', `HOME=${home}`, '-f', path.join(HERE, 'sandbox.sb')];
 
+// The built-in tools a session gets, named: left open, the list includes ones that act through his Claude account
+// anywhere (RemoteTrigger, SendMessage, PushNotification, CronCreate).
+export const TOOLS = ['Bash', 'BashOutput', 'KillShell', 'Read', 'Write', 'Edit', 'Glob', 'Grep', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'TodoWrite'];
+
 export function claudeArgs({ session, model, resume, note }) {
   return ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
     resume ? '--resume' : '--session-id', session, '--model', model,
-    '--settings', path.join(HERE, 'settings.json'), '--setting-sources', 'project', '--strict-mcp-config',
+    '--settings', path.join(HERE, 'settings.json'), '--setting-sources', 'user,project', '--strict-mcp-config', '--tools', TOOLS.join(','),
     '--append-system-prompt', note];
 }
 
@@ -51,7 +55,7 @@ export const starter = ({ home, bin, gitBin, note, log = console, spawnFn = spaw
   const exit = (why) => { if (!gone) { gone = true; on.exit(why); } };
   readline.createInterface({ input: child.stdout }).on('line', (l) => readEvent(l, {
     ...on,
-    result: (text, e) => { if (e.is_error) log.error(`[rented-desk] ${session}: claude answered an error: ${String(text).slice(0, 300)}`); on.result(text); },
+    result: (text, e) => on.result(text, !!e.is_error),
     odd: (x) => log.warn(`[rented-desk] ${session}: a line that is not JSON: ${x.slice(0, 200)}`),
   }));
   child.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
