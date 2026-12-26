@@ -14,6 +14,9 @@ the other machines. It runs sessions in **non-local-frame only**, and only when 
 
     supabase db query --linked "update app_settings set value='on' where key='rented_desk'"    # in a data-layer checkout
 
+Before the first `on`, redeploy the two Fly apps that carry a baked copy of data-layer (`fly-worker/deploy.sh`,
+`fly-desk/deploy.sh`): an older copy does not offer the machine, and takes a session there for one on the Pi.
+
 ## What it holds
 
 - **Supabase**: the `rented-desk` login (`~/.config/rented-desk/login.env`), whose whole reach is the functions of data-layer
