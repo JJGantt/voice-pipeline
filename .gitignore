@@ -32,3 +32,4 @@ orchestrator/node_modules/
 
 # the shared voice MCP server's token and Supabase key (mcp-voice/README § Shared server)
 mcp-voice/.env
+supabase/.temp/
