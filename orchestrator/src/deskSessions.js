@@ -516,7 +516,7 @@ export async function markTtyRead(tty) {
   return true;
 }
 
-async function tick() {
+export async function tick() {
   // Messages and pictures handed to a session by file. They are dictated speech and the user's photos — not
   // something to leave lying in a home directory for ever (the window is on sweepStashedPrompts).
   sweepStashedPrompts();
@@ -531,8 +531,12 @@ async function tick() {
   listStreak.ok();
   // Codex sessions (`agent = 'codex'`) too, read from the rollout each holds open (codex.js). Only the
   // ones a row was written for: a `codex` opened by hand is not adopted.
+  // A list that could not be read (null) says nothing about its rows, so they are left as they are until the
+  // next tick: read as empty, it closed every running session, and messages to them were refused.
   const procs = await claudeProcesses();
-  const live = [...procs.live.map((p) => ({ ...p, agent: 'claude' })), ...liveCodexSessions()];
+  const codex = liveCodexSessions();
+  const unlisted = (row) => (row.agent === 'codex' ? !codex : !procs);
+  const live = [...(procs?.live || []).map((p) => ({ ...p, agent: 'claude' })), ...(codex || [])];
   const byPid = new Map(live.map((p) => [p.pid, p]));
   const claimed = new Set();
   // Conversations another machine holds resident, for fencing: one read per tick.
@@ -544,6 +548,7 @@ async function tick() {
   // Every running row finds its process first, so what is left over is exactly what nobody tracks.
   const residents = rows.filter((r) => r.status === 'resident');
   for (const row of residents) {
+    if (unlisted(row)) continue;
     const proc = processOf(row, live.filter((p) => p.agent === (row.agent || 'claude')), byPid, claimed);
     if (proc) claimed.add(proc.pid);
     const where = proc ? movedTo(row, elsewhere, proc.startedAt) : null;
@@ -587,7 +592,7 @@ async function tick() {
   // Watch what is running. The tick's job here is only to NOTICE a session — everything the session
   // then does reaches the wall the instant it happens, without waiting for the next one.
   syncSessionWatch(residents, ...watchHooks());
-  startupTick = false;
+  if (procs) startupTick = false;
 }
 
 /**

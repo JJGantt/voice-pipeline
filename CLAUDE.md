@@ -333,6 +333,8 @@ reporting each other's words.
 A row belongs to a PROCESS (`pid`), not a Terminal tab: a later `claude` in the same tab is a new row,
 and a row whose process has exited is closed. A process whose conversation already belongs to a row
 revives that row rather than making a new one, which is what a manual `claude --resume` looks like.
+A `ps` that fails (past its 10 s timeout on an overloaded Mac) answers null, and the tick leaves every row as it is:
+read as an empty list, it closes every running session and messages to them are refused as `has ended`.
 
 `ps` must list `comm` LAST. macOS truncates it to 16 characters when another column follows, and a
 `claude` launched by full path then reads as `/Users/jaredgant` and is not seen at all.

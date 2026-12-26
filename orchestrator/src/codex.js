@@ -272,13 +272,14 @@ export function readCodexTail(file, { maxBytes = 512 * 1024 } = {}) {
  * Every native `codex` process sitting in a terminal on this machine, with the conversation it is in
  * (`claudeId` null until it has one) —
  * discover.js `liveClaudeSessions` for Codex. The native binary, not the node wrapper that launched it:
- * the binary holds the rollout, and its `comm` is `codex`. Oldest first.
+ * the binary holds the rollout, and its `comm` is `codex`. Oldest first. Null when `ps` itself failed, as
+ * discover.js `claudeProcesses`.
  */
 export function liveCodexSessions() {
   let stdout;
   // `comm` LAST, for the reason given in discover.js.
   try { stdout = execFileSync('ps', ['-Ao', 'pid=,tty=,lstart=,comm='], { encoding: 'utf8', timeout: 10000 }); }
-  catch (e) { console.warn('[codex] ps for codex processes failed:', e.message); return []; }
+  catch (e) { console.warn('[codex] ps for codex processes failed:', e.message); return null; }
   return stdout.split('\n').map((l) => l.trim()).filter(Boolean)
     .map((l) => {
       const m = l.match(/^(\d+)\s+(\S+)\s+(\w{3}\s+\w{3}\s+\d+\s+[\d:]+\s+\d{4})\s+(.+)$/);
@@ -301,7 +302,7 @@ export function liveCodexSessions() {
 /** The Codex session a launch just started on `tty`: the first there that began after `since`. */
 export async function awaitCodexOn(tty, since, { attempts = 90, delayMs = 1000 } = {}) {
   for (let i = 0; i < attempts; i++) {
-    const hit = liveCodexSessions().find((s) => s.tty === tty && s.startedAt >= since && s.claudeId);
+    const hit = (liveCodexSessions() || []).find((s) => s.tty === tty && s.startedAt >= since && s.claudeId);
     if (hit) return hit;
     await new Promise((r) => setTimeout(r, delayMs));
   }

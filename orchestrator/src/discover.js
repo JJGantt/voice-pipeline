@@ -286,7 +286,7 @@ export function awaitNotWaiting(pid, timeoutMs) {
  * same record, and so would anything else headless, but nobody is sitting in it.
  */
 export async function liveClaudeSessions() {
-  return (await claudeProcesses()).live;
+  return (await claudeProcesses())?.live || [];
 }
 
 /**
@@ -294,6 +294,9 @@ export async function liveClaudeSessions() {
  * the record (conversation, status), `starting` is a process still coming up. A launch normally writes
  * its record within a second, but on a machine under heavy load it has been measured taking minutes,
  * and a row whose process is only `starting` is not a row whose process has exited.
+ *
+ * Null when `ps` itself failed (it passes its timeout on an overloaded Mac): nothing is known then, which is
+ * not the same as nothing running, and a caller must not close a row on it.
  */
 export async function claudeProcesses() {
   let stdout;
@@ -301,7 +304,7 @@ export async function claudeProcesses() {
   // `claude` launched by full path (/Users/jaredgantt/.local/bin/claude) into "/Users/jaredgant" and
   // made that session invisible.
   try { ({ stdout } = await exec('ps', ['-Ao', 'pid=,tty=,lstart=,comm='], { timeout: 10000 })); }
-  catch (e) { console.warn('[discover] ps for claude processes failed:', e.message); return { live: [], starting: [] }; }
+  catch (e) { console.warn('[discover] ps for claude processes failed:', e.message); return null; }
   const live = [];
   const starting = [];
   for (const l of stdout.split('\n').map((x) => x.trim()).filter(Boolean)) {
