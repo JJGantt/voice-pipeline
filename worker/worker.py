@@ -174,7 +174,7 @@ def main() -> int:
         global _waker
         waker = _waker = RealtimeWaker()
         waker.start()   # event-driven claim; no-op fallback to polling if realtime is unavailable
-        threading.Thread(target=SDK.warm, name="sdk-warm", daemon=True).start()   # first turn starts warm
+        # The warm client is connected by the loop's first idle check (claim.keep_warm), unless standing by.
 
         # Heartbeat on its own thread so a long command (a multi-minute agent run) never lets this
         # worker's presence go stale — which would let a lower-priority worker poach the user's follow-up

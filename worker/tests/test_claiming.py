@@ -5,6 +5,7 @@ FAILOVER_S, longer only while that worker is busy (up to BUSY_WAIT_S), and never
 degraded or stopping. The claim itself is a compare-and-swap on status=pending.
 """
 
+import threading
 from fakes import ago
 
 
@@ -205,3 +206,58 @@ def test_same_utterance_grows_through_a_window_that_contains_both_fragments(load
     typed = {"transcript": "typed"}
     assert len(h.w._same_utterance([a, b, whole, typed], a)) == 3
     assert h.w._same_utterance([a, typed], typed) == [typed]
+
+
+# ---- the warm client: held only by the worker that would claim -------------------------------------------
+
+def warm_log(h):
+    calls = []
+    h.sdk.warm = lambda: calls.append("warm")
+    h.sdk.close = lambda: calls.append("close")
+    return calls
+
+
+def idle_check(h):
+    """One idle cycle with the standby check due, and any connect it started finished."""
+    h.setall("_last_standby_check", float("-inf"))
+    assert h.w.claim_one(h.db) is None
+    for t in threading.enumerate():
+        if t.name == "sdk-warm":
+            t.join(5)
+
+
+def test_the_primary_connects_its_client_once_and_keeps_it(load):
+    h = load(WORKER_ID="fly")
+    h.install_runners()
+    calls = warm_log(h)
+    idle_check(h)
+    idle_check(h)
+    assert calls == ["warm"]
+
+
+def test_the_first_idle_cycle_checks_even_on_a_machine_just_booted(load, monkeypatch):
+    h = load(WORKER_ID="fly")
+    h.install_runners()
+    calls = warm_log(h)
+    monkeypatch.setattr(h.w.time, "monotonic", lambda: 5.0)
+    assert h.w.claim_one(h.db) is None
+    for t in threading.enumerate():
+        if t.name == "sdk-warm":
+            t.join(5)
+    assert calls == ["warm"]
+
+
+def test_a_standby_holds_no_client_until_the_worker_ahead_falls_silent(load):
+    h = load(WORKER_ID="pi")
+    h.install_runners()
+    calls = warm_log(h)
+    h.beat("fly")
+    idle_check(h)
+    idle_check(h)                      # a turn taken in between would have left one up
+    assert calls == ["close", "close"]
+    h.beat("fly", age_s=600)           # Fly is down
+    idle_check(h)
+    assert calls[2:] == ["warm"]
+    h.beat("fly")                      # and back
+    idle_check(h)
+    assert calls[3:] == ["close"]

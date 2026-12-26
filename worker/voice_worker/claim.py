@@ -1,5 +1,6 @@
 """Claiming: sweeps, orphan recovery, holding while a mic hears the speaker, and the compare-and-swap claim."""
 
+import threading
 import time
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
@@ -9,6 +10,7 @@ from .config import BUSY_WAIT_S, DEDUP_TOL_S, DEDUP_WINDOW_S, FAILOVER_S, HEARTB
 from .db import Supabase, degraded
 from .logs import _parse_ts, alert_failure, log, log_error, now_iso
 from .presence import WORKER_EPOCH, claude_unready, defer_target, other_worker_healthy, presence_rows, replay_safe, should_defer, untried_workers
+from .runners import SDK
 
 
 _last_transcribing_sweep = 0.0
@@ -17,13 +19,13 @@ _last_transcribing_sweep = 0.0
 _last_reclaim_sweep = 0.0
 
 
-_last_standby_check = 0.0
+_last_standby_check = float("-inf")   # due at once: monotonic time starts near 0 on a machine just booted
 
 
 def refresh_standby(db: Supabase) -> None:
     """Re-evaluate standby on an IDLE cycle, rarely.
 
-    `runstate._standby` only chooses this worker's poll cadence — the claim decision is made fresh in
+    `runstate._standby` only chooses this worker's poll cadence and whether it holds the warm client — the claim decision is made fresh in
     `claim_one` the moment something is actually pending, so a minute-stale flag here can cost nothing
     but a cycle at the wrong interval. Asking every cycle meant a `worker_presence` read, for ever, to
     learn nothing."""
@@ -33,6 +35,23 @@ def refresh_standby(db: Supabase) -> None:
         return
     _last_standby_check = now_mono
     runstate._standby = should_defer(db)
+    keep_warm(runstate._standby)
+
+
+_warm_wanted = None   # what keep_warm last asked for; None before the first check, so the first one acts
+
+
+def keep_warm(standby: bool) -> None:
+    """The warm client is held only while this worker is the one that would claim. A standby's would sit
+    unused in its host's memory: Claude Code and every MCP server, ~550 MB on the 4 GB Pi. It goes while
+    standing by, and is connected again once the workers ahead fall silent. A command that arrives before
+    that connects on its own turn."""
+    global _warm_wanted
+    if standby:
+        SDK.close()   # every check, not only the first: a turn taken while standing by leaves one up
+    elif _warm_wanted is not True:
+        threading.Thread(target=SDK.warm, name="sdk-warm", daemon=True).start()
+    _warm_wanted = not standby
 
 
 def sweep_stuck_transcribing(db: Supabase) -> None:
