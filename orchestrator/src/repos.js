@@ -25,6 +25,7 @@ import { config } from './config.js';
 import { upsertRepos, pruneRepos, heartbeatDesk } from './supabase.js';
 import { loginExpiresAt } from './login.js';
 import { noteBeat } from './missed.js';
+import { createDnsHeal } from './dnsheal.js';
 
 
 const execFileP = promisify(execFile);
@@ -135,6 +136,7 @@ async function tick() {
 // exits and launchd (KeepAlive) starts a clean one. A Mac that is genuinely offline just restarts
 // every few minutes, which costs nothing.
 let failingSince = null;
+const healDns = createDnsHeal();
 
 async function beat() {
   try {
@@ -147,6 +149,7 @@ async function beat() {
     // A warning: the wake from sleep fails this once, and the exit below is the report for a streak.
     console.warn(`[repos] presence error ${new Date().toISOString()}: ${e.message}${cause} (will retry)`);
     failingSince ??= Date.now();
+    healDns(new URL(config.SUPABASE_URL).hostname, e.cause?.code);   // reports for itself, never throws
     if (Date.now() - failingSince >= config.PRESENCE_FAIL_EXIT_MS) {
       console.error(`[repos] presence failing since ${new Date(failingSince).toISOString()} — exiting for launchd to restart`);
       // Not process.exit: in this state it can block forever in libuv's threadpool cleanup (main thread

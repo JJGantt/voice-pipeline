@@ -58,6 +58,16 @@ then `bootstrap`. A `kickstart -k` or a crash-restart runs with the old values.
 | `PTY_COLS`/`PTY_ROWS` | `200` / `50`                                   |
 | `REGISTRY_LIMIT`  | `5`                                                |
 
+## A wrong cached DNS answer (`src/dnsheal.js`)
+
+After a wake the Mac's resolver can keep answering "no such name" for one host (Supabase's) while the DNS
+servers and every other name are fine; restarting a process does not clear it. When a presence beat fails with
+`ENOTFOUND` and the servers, asked directly, do know the name, Tailscale's DNS is turned off and on again,
+which makes macOS drop its cache without a password. Repaired is the occurrence `[dns] cleared a wrong
+cached …`; not repaired is an error, tried again after 5 minutes. Only Supabase's name is checked, but the
+reset clears every name. By hand: `/Applications/Tailscale.app/Contents/MacOS/Tailscale set
+--accept-dns=false`, then `=true`.
+
 ## HTTP / WS contract
 
 Server binds `0.0.0.0:PORT` so the Pi can reach it over LAN/Tailscale.
