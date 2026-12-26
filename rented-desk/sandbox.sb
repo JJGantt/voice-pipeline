@@ -1,0 +1,50 @@
+(version 1)
+; What a session on the rented Mac is kept from, whatever it is told to do. It guards that Mac's other jobs and
+; logins from a session; it is no guard against the hosting company, which has admin there. The home folder is closed
+; to writing, and his data and other jobs' logins to reading, by default: what a session needs is opened by name, so
+; a job that moves in later is covered without a change here. In this language the last rule that matches wins.
+(allow default)
+
+(deny file-write* (subpath (param "HOME")))
+(allow file-write*
+  (subpath (string-append (param "HOME") "/rented-desk/sessions"))
+  (subpath (string-append (param "HOME") "/.cache"))
+  (subpath (string-append (param "HOME") "/.npm"))
+  (subpath (string-append (param "HOME") "/Library/Caches"))
+  (subpath (string-append (param "HOME") "/Library/Keychains"))   ; claude renews its own login there
+  ; Of Claude's folder, only what a session records: its settings are shared with the claude the picture jobs run,
+  ; and a hook or server written there would run outside this sandbox.
+  (subpath (string-append (param "HOME") "/.claude/projects"))
+  (subpath (string-append (param "HOME") "/.claude/shell-snapshots"))
+  (subpath (string-append (param "HOME") "/.claude/session-env"))
+  (subpath (string-append (param "HOME") "/.claude/todos"))
+  (subpath (string-append (param "HOME") "/.claude/tasks"))
+  (subpath (string-append (param "HOME") "/.claude/file-history")))
+
+; Not frame access: every job's login but the frame's own, his messages, contacts, mail and files, Codex's login.
+(deny file-read* file-write*
+  (subpath (string-append (param "HOME") "/.config"))
+  (subpath (string-append (param "HOME") "/.codex"))
+  (subpath (string-append (param "HOME") "/.local/share/non-local-frame/codex-home"))
+  (subpath (string-append (param "HOME") "/Library/Messages"))
+  (subpath (string-append (param "HOME") "/Library/Mail"))
+  (subpath (string-append (param "HOME") "/Library/Application Support/AddressBook"))
+  (subpath (string-append (param "HOME") "/Library/Mobile Documents"))
+  (subpath (string-append (param "HOME") "/Library/Logs"))
+  (subpath (string-append (param "HOME") "/Pictures"))
+  (subpath (string-append (param "HOME") "/Documents"))
+  (subpath (string-append (param "HOME") "/Desktop"))
+  (subpath (string-append (param "HOME") "/Downloads")))
+(allow file-read* (literal (string-append (param "HOME") "/.config")))
+(allow file-read* (literal (string-append (param "HOME") "/.config/non-local-frame/frame-mac.env")))
+
+(deny signal)
+(allow signal (target same-sandbox))
+(deny appleevent-send)
+
+; launchctl reaches the jobs; the rest are Apple's stand-ins, which open an installer window on that Mac's screen
+; because it has no developer tools.
+(deny process-exec
+  (literal "/bin/launchctl") (literal "/usr/bin/osascript") (literal "/usr/bin/crontab")
+  (literal "/usr/bin/git") (literal "/usr/bin/python3") (literal "/usr/bin/make") (literal "/usr/bin/clang")
+  (literal "/usr/bin/cc") (literal "/usr/bin/gcc") (literal "/usr/bin/swift") (literal "/usr/bin/xcrun"))

@@ -32,3 +32,5 @@ jobs:
       - run: npm test
       # pi-desk has no package.json; its modules are ES modules that node detects by syntax.
       - run: node --experimental-detect-module --test ../pi-desk/test/*.test.js
+      - run: npm ci && npm test
+        working-directory: rented-desk

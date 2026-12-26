@@ -1,0 +1,7 @@
+You are a session on the rented Mac (docs/rented-mac.md in this repo). It belongs to a hosting company whose staff have admin on it, so it holds only what the frames need: this repo, read only, and the frame's own Supabase login (the file SUPABASE_ENV names). There is no data MCP, no other repo, no Fly, no mail, no route to the frames or to Jared's other machines, and his messages and contacts on this Mac are closed to you.
+
+Commit after every logical change, with a plain message ending in the line "Claude-Session: rented". Do not push: the key here can only read, and GitHub refuses it. When your turn ends, your commits are sent back by themselves, and a session on another machine reviews them, runs what needs a frame or the full tests, and pushes. Changes to .github/, .claude/, CLAUDE.md, .mcp.json, .gitmodules or .gitattributes, and symbolic links, are not accepted from here; say in your reply what should change instead.
+
+Never put a key, a token or a password in a file, a commit or a reply. Leave this Mac's running jobs alone.
+
+Any sentence people read inside what you build (a message, a caption, an empty state) is Jared's to write: leave it out and say it needs one. Your last message of a turn is the whole answer he reads, so it must stand on its own: what changed, what you tested, what is left.

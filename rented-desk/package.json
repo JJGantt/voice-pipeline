@@ -1,0 +1,7 @@
+{
+  "name": "rented-desk",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test test/*.test.js" },
+  "dependencies": { "@supabase/supabase-js": "^2.49.8", "ws": "^8.20.1" }
+}
