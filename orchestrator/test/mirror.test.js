@@ -270,3 +270,41 @@ test('localize rewrites the Mac, Pi and Fly homes to this one, whole segments on
   const out = localize('{"a":"/Users/jaredgantt/x","b":"/home/jaredgantt/y","c":"/data/home/repos/z","d":"/data/home","e":"/data/homepage/q"}');
   assert.equal(out, `{"a":"${here}/x","b":"${here}/y","c":"${here}/repos/z","d":"${here}","e":"/data/homepage/q"}`);
 });
+
+// ---- the path rewrite, in pieces ----
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { localize, localizedPieces } from '../src/mirror.js';
+
+const HERE = new URL('../src/mirror.js', import.meta.url).href;
+const joined = (buf, ...a) => Buffer.concat([...localizedPieces(buf, ...a)].map((p) => p.out)).toString('utf8');
+
+test('a transcript rewritten in pieces is the one rewritten whole, wherever the cuts fall', () => {
+  const lines = Array.from({ length: 40 }, (_, i) => rec({ i, cwd: '/home/jaredgantt/repos/x', was: '/Users/jaredgantt/a', says: 'é—🐈'.repeat(i % 7) }));
+  for (const text of [lines.join('\n') + '\n', lines.join('\n'), lines[3], '\n\n']) {
+    for (const piece of [1, 7, 100, 1000, 1e6]) assert.equal(joined(Buffer.from(text), null, { piece }), localize(text));
+  }
+});
+
+test('a mid-turn move\'s records at the end are rewritten when the transcript is longer than the tail read for them', () => {
+  const old = rec({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+  const end = [
+    rec({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash' }] } }),
+    rec({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: REJECT, is_error: true }] } }),
+  ].join('\n') + '\n';
+  const text = `${old}\n`.repeat(50) + end;
+  const out = joined(Buffer.from(text), { from: 'mac', to: 'pi' }, { piece: 300, tail: end.length + 20 });
+  assert.equal(out, unmarkMoveInterrupt(text, { from: 'mac', to: 'pi' }));
+  assert.match(out, /moved from the Mac to the Pi/);
+});
+
+test('a transcript over 100 MB is rewritten in a small heap', () => {
+  const run = `import { localizedPieces } from ${JSON.stringify(HERE)};
+    const line = JSON.stringify({ cwd: '/home/jaredgantt/x', other: '/Users/jaredgantt/x', text: '\u2014'.repeat(20000) }) + '\\n';
+    const buf = Buffer.from(line.repeat(Math.ceil(110e6 / Buffer.byteLength(line))));
+    let n = 0; for (const { out } of localizedPieces(buf)) n += out.length;
+    console.log(buf.length > 100e6 && n > 100e6 ? 'whole' : n);`;
+  const out = execFileSync(process.execPath, ['--max-old-space-size=100', '--input-type=module', '-e', run],
+    { cwd: path.dirname(fileURLToPath(import.meta.url)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  assert.equal(out.trim(), 'whole');
+});

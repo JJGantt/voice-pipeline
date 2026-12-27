@@ -28,6 +28,9 @@ DelegateSubgroup=supervisor
 # A session being OOM-killed must NOT take the unit down with it: the default (stop) would end the
 # supervisor and every other session over one casualty, turning a contained loss into a total one.
 OOMPolicy=continue
+# No core dump. Writing one of a crash (out of heap, with most of it in swap) holds the dead process for over
+# four minutes on the SD card, and systemd neither calls the unit failed nor restarts it until that ends.
+LimitCORE=0
 Environment=HOME=/home/jaredgantt
 # tmux and gh live in /usr/bin; claude in /usr/local/bin.
 Environment=PATH=/usr/local/bin:/usr/bin:/bin

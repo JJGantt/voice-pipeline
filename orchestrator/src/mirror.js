@@ -352,6 +352,28 @@ async function fetchParts(claudeId) {
   return chunks;
 }
 
+// A transcript passes 100 MB, and as ONE string its path rewrite needs several times that in heap, which is
+// more than the Pi's session host has: it dies taking the session over, and the session runs nowhere. So the
+// rewrite goes piece by piece, each cut after a newline.
+const PIECE = 4 * 1024 * 1024;
+// The end of the transcript that `unmarkMoveInterrupt` is given: far more than one cut-off turn's records.
+const MOVE_TAIL = 16 * 1024 * 1024;
+
+/** `buf` in order as `{ raw, out }` pieces of whole lines, `out` being `raw` rewritten for this machine. With
+ *  `move` (`{ from, to }`), the interrupt records a mid-turn move left at the end are rewritten too. */
+export function* localizedPieces(buf, move = null, { piece = PIECE, tail = MOVE_TAIL } = {}) {
+  const after = (at) => { const nl = at >= buf.length ? -1 : buf.indexOf(10, at); return nl < 0 ? buf.length : nl + 1; };
+  const tailAt = !move ? buf.length : buf.length <= tail ? 0 : after(buf.length - tail);
+  for (let at = 0; at < buf.length;) {
+    const last = at >= tailAt;
+    const end = last ? buf.length : Math.min(tailAt, after(at + piece - 1));
+    const raw = buf.subarray(at, end);
+    const text = localize(raw.toString('utf8'));
+    yield { raw, out: Buffer.from(last ? unmarkMoveInterrupt(text, move) : text, 'utf8') };
+    at = end;
+  }
+}
+
 /**
  * Assemble a mirrored transcript into this machine's project directory for `cwd`, ready to resume.
  *
@@ -359,19 +381,30 @@ async function fetchParts(claudeId) {
  * never wrote a whole line, and far better than resuming an empty one.
  */
 export async function mirrorDown(claudeId, cwd, { movedMidTurn = false, from = 'pi', to = 'mac' } = {}) {
-  const chunks = await fetchParts(claudeId);
-  if (!chunks.length) return null;
+  const mirrored = assemble(await fetchParts(claudeId));
+  if (!mirrored.length) return null;
   const dir = projectDir(cwd);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${claudeId}.jsonl`);
-  const mirrored = assemble(chunks);
-  const text = localize(mirrored.toString('utf8'));
-  const local = Buffer.from(movedMidTurn ? unmarkMoveInterrupt(text, { from, to }) : text, 'utf8');
-  fs.writeFileSync(file, local, { mode: 0o600 });
+  // Beside the file and renamed over it, so a machine that dies part way leaves the transcript it had.
+  const part = `${file}.${process.pid}.part`;
+  const fd = fs.openSync(part, 'w', 0o600);
+  let same = true;
+  try {
+    for (const { raw, out } of localizedPieces(mirrored, movedMidTurn ? { from, to } : null)) {
+      if (same && !out.equals(raw)) same = false;
+      for (let n = 0; n < out.length;) n += fs.writeSync(fd, out, n);
+    }
+    fs.closeSync(fd);
+    fs.renameSync(part, file);
+  } catch (e) {
+    fs.rmSync(part, { force: true });
+    throw e;
+  }
   // What this process knew of the mirror was about an earlier stay of the conversation here.
   uploadedTo.delete(claudeId);
   partCount.delete(claudeId);
-  if (local.equals(mirrored)) rewritten.delete(claudeId); else rewritten.add(claudeId);
+  if (same) rewritten.delete(claudeId); else rewritten.add(claudeId);
   return file;
 }
 
