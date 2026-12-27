@@ -70,7 +70,7 @@ export async function cwdFromSessionFile(id) {
 }
 
 // Scan PROJECTS_DIR for top-level session files, return the N most recent by
-// mtime as registry rows: {id, title, cwd, project, last_active}.
+// mtime as registry rows, one per id: {id, title, cwd, project, last_active}.
 export async function scanRegistry(limit) {
   const root = config.PROJECTS_DIR;
   let projects;
@@ -112,7 +112,10 @@ export async function scanRegistry(limit) {
   }
 
   files.sort((a, b) => b.mtime - a.mtime);
-  const top = files.slice(0, limit);
+  // One id can sit under two project directories (a conversation resumed in another working directory),
+  // and the upsert refuses a batch holding an id twice. The newest file is the conversation.
+  const seen = new Set();
+  const top = files.filter((f) => !seen.has(f.id) && seen.add(f.id)).slice(0, limit);
 
   const rows = [];
   for (const f of top) {

@@ -1,3 +1,4 @@
+import './tmpProjects.js';   // first: keeps mirrorDown out of the real ~/.claude/projects
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unmarkMoveInterrupt } from '../src/mirror.js';
