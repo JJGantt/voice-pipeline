@@ -159,9 +159,6 @@ live session parked. They still wait fixed times (3 s, 1.5 s) for the process in
 
 ### pi-desk
 
-- A restart kills a command that a live session left detached (its parent exited, so `setupCgroups` finds no
-  live session above it) even though it is in that session's own cgroup: on 2026-12-27 a restart killed a
-  running session's background `bash` and `sleep` this way. The session itself carries on.
 - A row whose launch is still in progress can read as `evicted` for one tick (`reconcile` sees no pane
   yet).
 - `bindWhenUp` asks tmux once a second for up to 90 s after every launch. The process's session record

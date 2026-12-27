@@ -21,6 +21,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { commandMb } from './commands.js';
+import { ownerOf } from './owner.js';
 import { applyCap, capPercent, uncapped } from './cpucap.js';
 
 // The unit's own cgroup, whichever child this process has already been moved into.
@@ -80,10 +81,6 @@ function parents() {
   }
   return out;
 }
-const descendsFrom = (pid, root, ppid) => {
-  for (let p = pid, n = 0; p > 1 && n < 64; p = ppid.get(p), n++) if (p === root) return true;
-  return false;
-};
 const comm = (pid) => { try { return fs.readFileSync(`/proc/${pid}/comm`, 'utf8').trim(); } catch { return ''; } };
 
 /**
@@ -92,7 +89,7 @@ const comm = (pid) => { try { return fs.readFileSync(`/proc/${pid}/comm`, 'utf8'
  * across restarts) and sorts every process into place.
  *
  * `live` is liveSessions(): each running session's tmux name and claude pid. A process that is neither
- * this daemon's, the tmux server's, nor descended from a live session is a leftover from a session
+ * this daemon's, the tmux server's, nor a live session's (owner.js) is a leftover from a session
  * that is gone, and is killed — that is the cleanup this module exists for.
  */
 export async function setupCgroups(live) {
@@ -110,14 +107,15 @@ export async function setupCgroups(live) {
   const ppid = parents();
   const sessions = live.filter((l) => l.alive && l.pid);
   const leftovers = [];
-  const strays = [UNIT, SUPERVISOR, ...sessionDirs().map((n) => sessionCgroup(n))];
-  for (const dir of strays) {
+  const strays = [[UNIT], [SUPERVISOR], ...sessionDirs().map((n) => [sessionCgroup(n), n])];
+  for (const [dir, inSession] of strays) {
     for (const pid of procsOf(dir)) {
-      const owner = sessions.find((s) => descendsFrom(pid, s.pid, ppid));
-      if (owner) {
-        const cg = sessionCgroup(owner.name);
+      const isSupervisor = pid === process.pid || pid === process.ppid || comm(pid) === 'tmux: server';
+      const owner = ownerOf({ pid, inSession, sessions, ppid, isSupervisor });
+      if (owner?.session) {
+        const cg = sessionCgroup(owner.session);
         if (dir !== cg) { fs.mkdirSync(cg, { recursive: true }); move(pid, cg); }
-      } else if (pid === process.pid || pid === process.ppid || comm(pid) === 'tmux: server') {
+      } else if (owner) {
         if (dir !== SUPERVISOR) move(pid, SUPERVISOR);
       } else {
         leftovers.push(pid);
