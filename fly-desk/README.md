@@ -2,7 +2,8 @@
 
 Fly app `jared-desk-fly`. It runs dispatched Claude sessions when neither the Pi nor the Mac can take
 one: data-layer `desk.ts` `startSession` tries the machine asked for, then the other, and only then
-wakes this. The host is `pi-desk/index.js` itself with `DESK_MACHINE=fly`, so launching, watching,
+wakes this. A session also starts here first when `start_session` names it (`machine: 'fly'`), until four
+are running here; after that a named one starts on the Pi (data-layer `FLY_NAMED_MAX`). The host is `pi-desk/index.js` itself with `DESK_MACHINE=fly`, so launching, watching,
 parking, follow-ups, resume and transfer all behave as on the Pi.
 
 ## How it sleeps and wakes
