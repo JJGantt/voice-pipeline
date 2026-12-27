@@ -185,38 +185,67 @@ async function shellsUnder(pid) {
   return out;
 }
 
+/**
+ * The description the newest Bash call of `cmd` in `file` was given, or null. Read backwards a chunk at a
+ * time and never with a blocking read: a transcript passes 100 MB, and one blocking read of it holds the
+ * host for seconds with no liveness beat (live.js).
+ */
+export async function describedIn(file, cmd, { chunk = 4 * 1024 * 1024 } = {}) {
+  const needle = Buffer.from(`"command":${JSON.stringify(cmd)}`);
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    let pos = (await fh.stat()).size, carry = Buffer.alloc(0);   // carry: the end of a line that starts further back
+    while (pos > 0) {
+      const want = Math.min(chunk, pos);
+      const { buffer, bytesRead } = await fh.read(Buffer.allocUnsafe(want), 0, want, pos - want);
+      if (bytesRead < want) return null;   // cut short under us
+      pos -= want;
+      const data = Buffer.concat([buffer, carry]);
+      const first = pos === 0 ? 0 : data.indexOf(0x0a) + 1;   // where the first whole line starts
+      if (pos > 0 && first === 0) { carry = data; continue; }
+      // Newest first: other records quote the command too (a task's notice, a progress line).
+      for (let end = data.length; end > first;) {
+        const at = data.subarray(first, end).lastIndexOf(needle);
+        if (at < 0) break;
+        const from = data.lastIndexOf(0x0a, first + at) + 1, to = data.indexOf(0x0a, first + at);
+        try {
+          const rec = JSON.parse(data.toString('utf8', from, to < 0 ? data.length : to));
+          const use = (rec.message?.content || []).find((x) => x.type === 'tool_use' && x.input?.command === cmd);
+          if (use?.input?.description) return String(use.input.description);
+        } catch { /* a partial line */ }
+        end = from;
+      }
+      carry = data.subarray(0, first);
+    }
+    return null;
+  } finally { await fh.close(); }
+}
+
 // The description each command was launched with, read once per command from the transcripts that
 // could hold its Bash call — the conversation's own and its subagents' (an agent can leave a shell
-// running after it ends).
+// running after it ends). Holds the read itself, so two callers asking at once share one.
 const described = new Map();
 function describe(cmd, transcriptPath) {
   const key = `${transcriptPath}\0${cmd}`;
-  if (described.has(key)) return described.get(key);
-  const needle = `"command":${JSON.stringify(cmd)}`;
-  let label = null;
+  if (!described.has(key)) {
+    if (described.size > 500) described.clear();
+    described.set(key, findDescription(cmd, transcriptPath));
+  }
+  return described.get(key);
+}
+
+async function findDescription(cmd, transcriptPath) {
   const dir = path.join(transcriptPath.replace(/\.jsonl$/, ''), 'subagents');
   let files = [transcriptPath];
   try { files = files.concat(fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(dir, f))); }
   catch (e) { if (e.code !== 'ENOENT') console.warn('[discover] reading %s:', dir, e.message); }
   for (const f of files) {
-    let text;
-    try { text = fs.readFileSync(f, 'utf8'); }
-    catch (e) { if (e.code !== 'ENOENT') console.warn('[discover] reading %s:', f, e.message); continue; }
-    // Newest first: other records quote the command too (a task's notice, a progress line).
-    for (let at = text.lastIndexOf(needle); at >= 0 && !label; at = text.lastIndexOf(needle, at - 1)) {
-      const from = text.lastIndexOf('\n', at) + 1, to = text.indexOf('\n', at);
-      try {
-        const rec = JSON.parse(text.slice(from, to < 0 ? undefined : to));
-        const use = (rec.message?.content || []).find((x) => x.type === 'tool_use' && x.input?.command === cmd);
-        if (use?.input?.description) label = String(use.input.description);
-      } catch { /* a partial line */ }
-      if (at === 0) break;
-    }
-    if (label) break;
+    try {
+      const label = await describedIn(f, cmd);
+      if (label) return label;
+    } catch (e) { if (e.code !== 'ENOENT') console.warn('[discover] reading %s:', f, e.message); }
   }
-  if (described.size > 500) described.clear();
-  described.set(key, label);
-  return label;
+  return null;
 }
 
 /**
@@ -246,8 +275,8 @@ export async function backgroundOf(proc, transcriptPath) {
   let shells = null;
   if (proc.shell === true && (proc.recordPid || proc.pid)) {
     const cmds = await shellsUnder(proc.recordPid || proc.pid);
-    shells = cmds.map((c) => (transcriptPath && describe(c, transcriptPath))
-      || c.trim().split('\n')[0].slice(0, 120));
+    shells = [];
+    for (const c of cmds) shells.push((transcriptPath && await describe(c, transcriptPath)) || c.trim().split('\n')[0].slice(0, 120));
     if (!shells.length) shells = null;
   }
   return { bg_agents: agents.length ? agents : null, bg_shell: proc.shell === true, bg_shells: shells };
