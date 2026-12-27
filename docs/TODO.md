@@ -174,7 +174,7 @@ live session parked. They still wait fixed times (3 s, 1.5 s) for the process in
 
 `commands.js` (every handler, `execute`, `recordDone`, `sweepAbandonedClaims`), `deskSessions.js` (the
 reconcile tick, adoption, fencing, `closeAfterTurn`, `moveAfterTurn`), `idle.js` `reapIdle`,
-`applescript.js`, and all of `pi-desk/index.js` except what `finish.js`, `heard.js`, `husk.js`,
+`applescript.js`, and all of `pi-desk/index.js` except what `finish.js`, `husk.js`,
 `macConfirm.js` and `moved.js` hold. The handlers take their database and tmux calls from module imports,
 so testing them means passing those in, as `rented-desk/host.js` does.
 
@@ -190,7 +190,7 @@ so testing them means passing those in, as `rented-desk/host.js` does.
 - The always-on re-arm check reads `app_settings` every 5 minutes (60 s while the brake holds); that table
   is in the realtime publication.
 - No tests: `process.py` end to end (the fallback order Codex → credits, `is_manual`), `runners.py`
-  (`run_subscription` retries, `limit_refused`, `_recycle`), `governor.py`, `transcribe.py`, `outbound.py`.
+  (`limit_refused`, `_recycle`), `governor.py`, `transcribe.py`, `outbound.py`.
 
 ## Where a command's time goes (2026-12-20 to 12-27, 223 commands)
 
@@ -236,19 +236,20 @@ Waits that could come off the path, none built:
 
 ## rented-desk: before `app_settings.rented_desk` leaves `off`
 
-1. Redeploy `fly-worker` and `fly-desk` from current data-layer, as the README says.
-2. Nothing detects a bell channel that is SUBSCRIBED and silent. The backstop runs every 5 minutes and a
-   command is refused as late after `LATE_MS` (120 s), so with a silent channel every command is refused.
-   pi-desk's `heard.js` is the pattern.
-3. A command claimed and then orphaned by a crash of the host is never recovered or answered.
-4. The Claude login there is the account's own, and a session has Bash and WebFetch and can read
-   `~/Library/Keychains`. § The rented Mac in the shared CLAUDE.md rules out a login that opens more than
-   the one job. This needs a decision.
-5. `sandbox.sb` lets a session write across `~/rented-desk/sessions` (every session's checkout) and read
-   `~/.ssh`, `~/.local` and `~/Library/Application Support`; `check-sandbox.sh` has not been run on that Mac.
-6. `~/.config/ops/env` there has not been checked to hold the scoped responder token and not `OPS_TOKEN`.
-7. The beat is skipped during a long drain and during the first `warm()` clone, so the responder can see
-   it as down while it works.
-8. One hand-signed command through `test` mode: open, follow-up, stop, end, and the bundle taken back.
-9. pi-desk's retention forgets its parked rows after 14 days, after which `work.sweep` deletes the
-   checkout.
+1. **A decision.** The Claude login there is the account's own, and a session has Bash and WebFetch and can
+   read `~/Library/Keychains`. § The rented Mac in the shared CLAUDE.md rules out a login that opens more
+   than the one job.
+2. Redeploy `fly-worker` and `fly-desk` from current data-layer, as the README says, and send the host's
+   current code (`rented-desk/deploy.sh`).
+3. One hand-signed command through `test` mode: open, follow-up, stop, end, and the bundle taken back.
+
+Known limits that do not block it:
+
+- A command claimed and then orphaned by a crash of the host is never recovered or answered. The login's
+  functions (data-layer migration 00403) have none that lists its `running` commands.
+- With a bell that is subscribed and silent, the first command is found only by the 5-minute backstop and
+  refused as late (`LATE_MS`, 120 s); that is when the channel is reported and joined again. Returning a
+  pending count from the beat it already makes every 30 s would close it.
+- `sandbox.sb` lets a session write in every session's checkout and read `~/.ssh`, `~/.local` and
+  `~/Library/Application Support`. Everything `check-sandbox.sh` tries answers as written (2026-12-27).
+- pi-desk's retention forgets its parked rows after 14 days, after which `work.sweep` deletes the checkout.

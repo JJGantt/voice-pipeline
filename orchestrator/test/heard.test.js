@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { missedByChannel, HEARD_GRACE_MS } from '../heard.js';
+import { missedByChannel, HEARD_GRACE_MS } from '../src/heard.js';
 
 const SUB = Date.parse('2026-11-08T23:51:00Z');
 const row = (id, at) => ({ id, created: new Date(at).toISOString() });

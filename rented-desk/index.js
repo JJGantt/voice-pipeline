@@ -37,7 +37,7 @@ async function freePct() {
   catch (e) { console.error(`[rented-desk] reading free memory: ${e.message}`); return null; }
 }
 const start = starter({ home: HOME, bin: path.join(HOME, '.local/bin/claude'), gitBin: git, note: readNote() });
-const host = new Host({ db, start, work, freePct, loginExpires: loginExpiresAt });
+const host = new Host({ db, start, work, freePct, loginExpires: loginExpiresAt, relisten: () => { listen(); } });
 
 // A pass that fails is done again by the next one, so one failure is a warning and the second in a row an error.
 let bad = 0;
@@ -52,12 +52,15 @@ const guard = async (what, fn) => {
 let healthy = false, listenedAt = 0;
 const listen = () => {
   listenedAt = Date.now();
-  return guard('listening for commands', () => db.listen(() => { guard('taking commands', () => host.drain()); },
-    (ok) => { healthy = ok; if (ok) guard('taking commands', () => host.drain()); }));
+  return guard('listening for commands', () => db.listen((id) => { host.rang(id); guard('taking commands', () => host.drain()); },
+    (ok) => { healthy = ok; host.channel(ok ? Date.now() : 0); if (ok) guard('taking commands', () => host.drain()); }));
 };
 
 await db.signIn();
-await work.warm();      // the first fetch of the repo takes minutes, which no sender waits for
+// The first fetch of the repo takes minutes, which no sender waits for: until it is done nothing says this
+// machine can take work, only that the host is alive.
+const warming = setInterval(() => ops.beat(60), TICK_MS);
+try { await work.warm(); } finally { clearInterval(warming); }
 await host.recover();
 await listen();
 console.log('[rented-desk] up');
@@ -72,7 +75,7 @@ setInterval(async () => {
     // The net under the bell, close behind it while the channel is down.
     if (!healthy || Date.now() - backstopAt > BACKSTOP_MS) {
       backstopAt = Date.now();
-      await guard('taking commands', () => host.drain());
+      guard('taking commands', () => host.drain());   // not awaited: a slow launch must not stop the beat
       work.sweep(new Set((await db.sessions()).map((s) => s.session)));
     }
     if (await guard('its beat', () => host.tick())) ops.beat(60);

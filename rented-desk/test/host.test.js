@@ -28,7 +28,8 @@ function world({ sessions = [], free = 80 } = {}) {
     return p;
   };
   const work = { prepare: async (s) => `/work/${s}`, handBack: async () => { if (w.handed instanceof Error) throw w.handed; return w.handed; } };
-  w.host = new Host({ db, start, work, freePct: async () => w.free, loginExpires: () => w.login, now: () => w.t, signers,
+  w.relistens = 0;
+  w.host = new Host({ relisten: () => { w.relistens += 1; }, db, start, work, freePct: async () => w.free, loginExpires: () => w.login, now: () => w.t, signers,
     log: { log() {}, warn() {}, error: (m) => w.errors.push(m) } });
   w.send = async (kind, payload, over = {}) => {
     const row = { id: randomUUID(), kind, payload: { target: 'rented', ...payload }, created: new Date(w.t).toISOString() };
@@ -69,6 +70,25 @@ describe('a command', () => {
       assert.equal(w.errors.length, 1);
     });
   }
+  test('one the bell never rang for, left while it was subscribed, is reported and the bell joined again', async () => {
+    const w = world();
+    w.host.channel(w.t - 60e3);
+    const r = await w.send('open_session', { name: 'non-local-frame', prompt: 'x' }, { created: new Date(w.t - 30e3).toISOString() });
+    assert.equal(r.ok, true);
+    assert.equal(w.relistens, 1);
+    assert.match(w.errors[0], /deaf while SUBSCRIBED/);
+  });
+  test('one the bell rang for, or left while the bell was down, is not', async () => {
+    const w = world();
+    w.host.channel(w.t - 10e3);
+    await w.send('open_session', { name: 'non-local-frame', prompt: 'x' }, { created: new Date(w.t - 30e3).toISOString() });
+    w.host.channel(w.t - 60e3);
+    const id = randomUUID();
+    w.host.rang(id);
+    w.queue.push({ id, kind: 'open_session', payload: {}, created: new Date(w.t - 30e3).toISOString() });
+    await w.host.drain();
+    assert.equal(w.relistens, 0);
+  });
   test('one taken in time is not late for having waited behind a slow one in its batch', async () => {
     const w = world();
     const mk = () => { const row = { id: randomUUID(), kind: 'open_session', payload: { target: 'rented', name: 'non-local-frame', prompt: 'x' }, created: new Date(w.t).toISOString() };

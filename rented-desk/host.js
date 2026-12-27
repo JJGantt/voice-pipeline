@@ -1,6 +1,7 @@
 // The session host on the rented Mac (README.md). The rules: which commands it runs, how a session's turns are
 // published, when one is closed. Everything outside (the database, claude, git, the clock) is passed in, so the
 // tests run these rules with none of it.
+import { missedByChannel } from '../orchestrator/src/heard.js';
 import { checkCommand } from '../orchestrator/src/desksign.js';
 import { RESTARTED_MARKER } from '../orchestrator/src/route.js';
 
@@ -21,11 +22,13 @@ export class Host {
    * start({session, model, resume, dir}, on) -> {send(id, text), interrupt(), stop()}; on = {took(id), result(text, failed), exit(why)}
    * work: prepare(session) -> dir; handBack(session) -> a label for what was handed back, or null
    */
-  constructor({ db, start, work, freePct, loginExpires = () => null, log = console, now = Date.now, signers }) {
-    Object.assign(this, { db, start, work, freePct, loginExpires, log, now, signers });
+  constructor({ db, start, work, freePct, loginExpires = () => null, relisten = () => {}, log = console, now = Date.now, signers }) {
+    Object.assign(this, { db, start, work, freePct, loginExpires, relisten, log, now, signers });
     this.running = new Map();   // session -> {proc, sent: [ids], last, working, at, model}
     this.draining = null;
     this.again = false;
+    this.heard = new Map();     // command ids the bell rang for -> when
+    this.subscribedAt = 0;
   }
 
   /** Take and run what is waiting. One at a time; a bell during a pass means one more pass. */
@@ -38,10 +41,29 @@ export class Host {
         // Lateness is judged as of the claim: a command that then waits behind a slow one in this batch
         // (a first fetch of the repo takes minutes) was taken in time.
         const claimedAt = this.now();
+        this.checkHeard(batch);
         for (const cmd of batch) await this.take(cmd, claimedAt);
       } while (this.again);
     })().finally(() => { this.draining = null; });
     return this.draining;
+  }
+
+  /** The channel came (`since`, a time) or went (0). */
+  channel(since) { this.subscribedAt = since; }
+
+  /** A command the bell rang for. */
+  rang(id) {
+    this.heard.set(id, this.now());
+    for (const [k, at] of this.heard) if (this.now() - at > 3600e3) this.heard.delete(k);
+  }
+
+  /** A command left while the bell was SUBSCRIBED that it never rang for: the channel is silent while it
+   *  still reads as healthy, and nothing but this says so. Reported, and the channel joined again. */
+  checkHeard(batch) {
+    const missed = batch.filter((c) => missedByChannel(c, this.heard, this.subscribedAt, this.now()));
+    if (!missed.length) return;
+    this.log.error(`[rented-desk] bell deaf while SUBSCRIBED: ${missed.map((c) => `${c.id} (${c.kind})`).join(', ')} never rang; rejoining`);
+    this.relisten();
   }
 
   async take(cmd, claimedAt = this.now()) {

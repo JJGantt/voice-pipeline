@@ -77,7 +77,7 @@ const LAST_SEEN_REFRESH_MS = 10 * 60 * 1000;
 // its header documents a hard-won lesson — supabase-js does not reliably recover a dead channel, and
 // callers that fall back to a tight poll burn ~20k reads a day without noticing.
 import { watchTable } from '../orchestrator/src/realtime.js';
-import { missedByChannel } from './heard.js';
+import { missedByChannel } from '../orchestrator/src/heard.js';
 import { reportUnanswered, takeBack, unansweredSince } from './macConfirm.js';
 import { streak } from '../orchestrator/src/streak.js';
 import { startLive } from '../orchestrator/src/live.js';
