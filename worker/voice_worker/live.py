@@ -2,6 +2,7 @@
 
 import os
 import threading
+import time
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
 
@@ -21,7 +22,8 @@ from .prompts import READ_MARKER, is_ignore
 LIVE_SETTINGS = ("voice_reset_at",)
 
 
-_live = {"loaded": False, "settings": {}, "focus": "hub", "thread": {}}
+_live = {"loaded": False, "settings": {}, "focus": "hub", "thread": {},
+         "own": {}}   # (request id, role) -> a row this worker just wrote and the feed has not delivered (live_own)
 
 
 _live_lock = threading.Lock()
@@ -40,6 +42,8 @@ def live_load() -> bool:
     if _live_db is None:
         _live_db = Supabase(httpx.Client(timeout=HTTP_TIMEOUT_S))
 
+    started = time.monotonic()
+
     def get(table, query):
         r = _live_db.c.get(_live_db._url(table, query), headers=headers())
         r.raise_for_status()
@@ -55,7 +59,7 @@ def live_load() -> bool:
             page = get("voice_messages",
                        "focus=eq.hub&mode=eq.hub&role=in.(user,assistant)"
                        f"&created_at=gte.{since}&order=created_at.asc&limit=1000&offset={len(rows)}"
-                       "&select=id,focus,mode,role,text,created_at,ignored,done,needs_read,label,session_id,session_label")
+                       "&select=id,request_id,focus,mode,role,text,created_at,ignored,done,needs_read,label,session_id,session_label")
             rows += page
             if len(page) < 1000:
                 break
@@ -67,6 +71,10 @@ def live_load() -> bool:
     note_ok()
     with _live_lock:
         _live.update(loaded=True, settings=settings, focus=focus, thread={r["id"]: r for r in rows})
+        # What was written before this load began is in what it read.
+        _live["own"] = {k: r for k, r in _live["own"].items() if r["_at"] >= started}
+        for r in rows:
+            _live["own"].pop((r.get("request_id"), r.get("role")), None)
     log(f"live state loaded: {len(rows)} thread rows, focus={focus}")
     return True
 
@@ -90,8 +98,22 @@ def live_event(table: str, kind: str, rec: dict, old: dict) -> None:
                 _live["thread"].pop(old.get("id"), None)
             elif _is_thread_row(rec):
                 _live["thread"][rec["id"]] = rec
+                _live["own"].pop((rec.get("request_id"), rec.get("role")), None)
             else:
                 _live["thread"].pop(rec.get("id"), None)
+
+
+def live_own(request_id: str, messages) -> None:
+    """Add the thread rows this worker has just written for a request. The feed delivers them a moment later,
+    and a command that starts in between would be answered without the exchange before it."""
+    now = datetime.now(timezone.utc)
+    with _live_lock:
+        for i, m in enumerate(messages):
+            if _is_thread_row(m) and not any(r.get("request_id") == request_id and r.get("role") == m["role"]
+                                             for r in _live["thread"].values()):
+                _live["own"][(request_id, m["role"])] = {
+                    **m, "request_id": request_id, "_at": time.monotonic(),
+                    "created_at": (now + timedelta(microseconds=i)).isoformat()}
 
 
 def _live_view() -> dict:
@@ -100,7 +122,7 @@ def _live_view() -> dict:
         live_load()
     with _live_lock:
         return {"settings": dict(_live["settings"]), "focus": _live["focus"],
-                "thread": list(_live["thread"].values())}
+                "thread": [*_live["thread"].values(), *_live["own"].values()]}
 
 
 # The hub agent's day: it begins at 4 AM in the owner's own timezone, not at midnight and not in the host's

@@ -8,6 +8,7 @@ from urllib.parse import quote
 from . import runstate, signing
 from .config import BUSY_WAIT_S, DEDUP_TOL_S, DEDUP_WINDOW_S, FAILOVER_S, HEARTBEAT_FRESH_S, LEASE_S, ORPHAN_REPLAY_MAX_S, MAX_HOLD_S, MIC_QUIET_S, RECLAIM_SWEEP_S, STANDBY_CHECK_S, UNTRANSCRIBED_MAX_S, WORKER_ID
 from .db import Supabase, degraded
+from .live import live_own
 from .logs import _parse_ts, alert_failure, log, log_error, now_iso
 from .presence import WORKER_EPOCH, claude_unready, defer_target, other_worker_healthy, presence_rows, replay_safe, report_takeover, should_defer, unhealthy_above, untried_workers
 from .runners import SDK
@@ -497,6 +498,7 @@ def finish(db: Supabase, req: dict, fields: dict, messages: "list | tuple" = ())
     if got is None:   # the call failed; once more, since a lost write leaves the row to the lease sweep
         got = db.post("rpc/voice_finish", body)
     if got is True:
+        live_own(req["id"], messages)
         return True
     if got is False:
         req["_lost"] = True
