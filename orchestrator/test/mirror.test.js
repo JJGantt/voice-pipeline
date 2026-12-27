@@ -183,14 +183,43 @@ test('mirrorCompact folds a stored mirror into one part without changing what it
 
 // ---- no part is larger than the storage file size limit ----
 
-test('cuts never exceeds the cap, ends each part after a newline when it can, and covers every byte', () => {
-  const buf = Buffer.from('aaa\nbb\ncccccccc\nd\n');
-  const c = cuts(buf, 6);
+test('cuts never exceeds the cap, ends each part after a newline when it can, and covers every byte', async () => {
+  const of = (text) => { const b = Buffer.from(text); return cuts({ read: async (at, len) => b.subarray(at, at + len) }, 0, b.length, 6); };
+  const c = await of('aaa\nbb\ncccccccc\nd\n');
   assert.deepEqual(c, [{ at: 0, len: 4 }, { at: 4, len: 3 }, { at: 7, len: 6 }, { at: 13, len: 5 }]);
-  assert.ok(c.every((x) => x.len <= 6));
-  assert.equal(c.reduce((n, x) => n + x.len, 0), buf.length);
-  // Cuts depend only on the bytes before them: growing the buffer keeps the earlier full parts.
-  assert.deepEqual(cuts(Buffer.from('aaa\nbb\ncccccccc\nd\neeee\n'), 6).slice(0, 3), c.slice(0, 3));
+  // Cuts depend only on the bytes before them: growing the transcript keeps the earlier full parts.
+  assert.deepEqual((await of('aaa\nbb\ncccccccc\nd\neeee\n')).slice(0, 3), c.slice(0, 3));
+});
+
+test('compacting a long transcript re-reads only the part it sends, and never with a blocking read', async () => {
+  const s = stubStorage();
+  process.env.MIRROR_MAX_PART = String(1024 * 1024);
+  const f = tmpFile('');
+  const line = (i) => JSON.stringify({ i, text: 'x'.repeat(1000) }) + '\n';
+  fs.writeFileSync(f, Array.from({ length: 8000 }, (_, i) => line(i)).join(''));   // ~8 MB, 8 parts
+  const real = { readSync: fs.readSync, open: fs.promises.open };
+  let read = 0;
+  try {
+    let at = await mirrorUp('conv-long', f, 0);
+    fs.readSync = () => { throw new Error('a blocking read of the transcript'); };
+    fs.promises.open = async (...a) => {
+      const fh = await real.open(...a);
+      return { close: () => fh.close(), read: async (...r) => { const got = await fh.read(...r); read += got.bytesRead; return got; } };
+    };
+    let compacted = false;
+    for (let i = 0; i < 20 && !compacted; i++) {
+      fs.appendFileSync(f, line(9000 + i));
+      const before = s.parts.size;
+      at = await mirrorUp('conv-long', f, at);
+      compacted = s.parts.size < before;
+    }
+    assert.ok(compacted, 'the small parts were folded');
+    // The last part, the 64 KB looked at around each cut, and the tails: not the 8 MB file.
+    assert.ok(read < 4 * 1024 * 1024, `read ${read} bytes`);
+    fs.readSync = real.readSync;
+    const whole = assemble([...s.parts].sort((x, y) => x[0] - y[0]).map(([o, buf]) => ({ at: o, buf })));
+    assert.equal(whole.toString(), fs.readFileSync(f, 'utf8'));
+  } finally { fs.readSync = real.readSync; fs.promises.open = real.open; delete process.env.MIRROR_MAX_PART; s.restore(); }
 });
 
 test('a tail and a compaction past the cap are split into parts no larger than it, and still assemble', async () => {

@@ -133,20 +133,51 @@ export const mirroredTo = (claudeId) => uploadedTo.get(claudeId) || 0;
 const partCount = new Map();
 const COMPACT_AT = 20;
 
+// A transcript passes 100 MB and the Pi's disk gives it up at ~30 MB/s, so no upload reads one whole or with
+// a blocking read: that stops the host for the length of it, the 5s liveness beat (live.js) included. Uploads
+// work on a source, `read(at, len)`, and hold one part in memory at a time.
+const bufferSource = (buf) => ({ read: async (at, len) => buf.subarray(at, at + len) });
+
+async function withFile(file, fn) {
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    return await fn({ read: async (at, len) => {
+      const buf = Buffer.allocUnsafe(len);
+      for (let got = 0; got < len;) {
+        const { bytesRead } = await fh.read(buf, got, len - got, at + got);
+        if (!bytesRead) throw new Error(`${file} ended at ${at + got}, before ${at + len}: rewritten during the read`);
+        got += bytesRead;
+      }
+      return buf;
+    } });
+  } finally { await fh.close(); }
+}
+
+/** The byte after the last newline in `[lo, hi)` of `src`, or -1 when there is none. */
+async function afterLastNewline(src, lo, hi, chunk = 64 * 1024) {
+  for (let end = hi; end > lo;) {
+    const at = Math.max(lo, end - chunk);
+    const nl = (await src.read(at, end - at)).lastIndexOf(0x0a);
+    if (nl >= 0) return at + nl + 1;
+    end = at;
+  }
+  return -1;
+}
+
 /**
- * Where to cut `buf` into parts of at most `cap` bytes: `[{ at, len }]`, `at` relative to the buffer.
- * Each cut falls after a newline when one is in reach, so a part holds whole records where it can. The
- * cuts depend only on the bytes before them, so as an append-only transcript grows its earlier full
- * parts keep the same offsets and sizes, which is what lets a compaction skip the ones already up.
+ * Where to cut bytes `[from, end)` of `src` into parts of at most `cap` bytes: `[{ at, len }]`. Each cut
+ * falls after a newline when one is in reach, so a part holds whole records where it can. The cuts depend
+ * only on the bytes before them, so as an append-only transcript grows its earlier full parts keep the
+ * same offsets and sizes, which is what lets a compaction skip the ones already up. Only the bytes around
+ * each cut are read.
  */
-export function cuts(buf, cap = maxPart()) {
+export async function cuts(src, from, end, cap = maxPart()) {
   const out = [];
-  let at = 0;
-  while (at < buf.length) {
-    let len = Math.min(cap, buf.length - at);
-    if (at + len < buf.length) {
-      const nl = buf.lastIndexOf(0x0a, at + len - 1);
-      if (nl >= at) len = nl + 1 - at;
+  for (let at = from; at < end;) {
+    let len = Math.min(cap, end - at);
+    if (at + len < end) {
+      const nl = await afterLastNewline(src, at, at + len);
+      if (nl >= 0) len = nl - at;
     }
     out.push({ at, len });
     at += len;
@@ -194,34 +225,30 @@ async function uploadTail(claudeId, transcriptPath, offset) {
   const reached = () => (from > asked ? from : null);
   if (st.size === from) return reached();
 
-  const fd = fs.openSync(transcriptPath, 'r');
-  let buf;
-  try {
-    buf = Buffer.allocUnsafe(st.size - from);
-    fs.readSync(fd, buf, 0, buf.length, from);
-  } finally { fs.closeSync(fd); }
-  const cut = buf.lastIndexOf(0x0a);
-  if (cut < 0) return reached();   // nothing but a line still being written
-  const body = buf.subarray(0, cut + 1);
+  const to = await withFile(transcriptPath, async (src) => {
+    const end = await afterLastNewline(src, from, st.size);
+    if (end < 0) return null;   // nothing but a line still being written
 
-  // From the start, the file IS the mirror: whatever is up was written from another copy of it (a
-  // machine with a different home path, whose byte offsets are not this file's: `mirrorOffsetAfterDown`),
-  // so it is replaced whole and not appended to.
-  if (from === 0) {
-    await replaceParts(claudeId, body, { force: true });
-    uploadedTo.set(claudeId, body.length);
-    return body.length;
-  }
+    // From the start, the file IS the mirror: whatever is up was written from another copy of it (a
+    // machine with a different home path, whose byte offsets are not this file's: `mirrorOffsetAfterDown`),
+    // so it is replaced whole and not appended to.
+    if (from === 0) {
+      await replaceParts(claudeId, src, end, { force: true });
+      uploadedTo.set(claudeId, end);
+      return end;
+    }
 
-  // In order, each counted as it lands, so a failure part-way leaves the mirror contiguous to there.
-  let to = from;
-  for (const c of cuts(body)) {
-    await putPart(claudeId, from + c.at, body.subarray(c.at, c.at + c.len), 'mirrorUp');
-    to = from + c.at + c.len;
-    uploadedTo.set(claudeId, to);
-    const n = partCount.get(claudeId);
-    partCount.set(claudeId, n == null ? (await parts(claudeId)).length : n + 1);
-  }
+    // In order, each counted as it lands, so a failure part-way leaves the mirror contiguous to there.
+    for (const c of await cuts(src, from, end)) {
+      await putPart(claudeId, c.at, await src.read(c.at, c.len), 'mirrorUp');
+      uploadedTo.set(claudeId, c.at + c.len);
+      const n = partCount.get(claudeId);
+      partCount.set(claudeId, n == null ? (await parts(claudeId)).length : n + 1);
+    }
+    return end;
+  });
+  if (to === null) return reached();
+  if (from === 0) return to;
   // Every part is one request for whoever resumes it, ~0.4s each, so a week-long session that had
   // left hundreds of parts took minutes to move. Past COMPACT_AT parts the file is folded back into
   // as few parts as maxPart() allows.
@@ -237,21 +264,19 @@ async function uploadTail(claudeId, transcriptPath, offset) {
  * repeats, so a reader listing in between gets the same transcript either way.
  */
 async function compactFromFile(claudeId, transcriptPath, to) {
-  const fd = fs.openSync(transcriptPath, 'r');
-  const whole = Buffer.allocUnsafe(to);
-  try { fs.readSync(fd, whole, 0, to, 0); } finally { fs.closeSync(fd); }
-  await replaceParts(claudeId, whole);
+  await withFile(transcriptPath, (src) => replaceParts(claudeId, src, to));
 }
 
-async function replaceParts(claudeId, whole, { force = false } = {}) {
-  const plan = cuts(whole);
+/** Make the stored parts exactly bytes `[0, end)` of `src`, in as few parts as fit. */
+async function replaceParts(claudeId, src, end, { force = false } = {}) {
+  const plan = await cuts(src, 0, end);
   const have = new Map((await listParts(claudeId)).map((o) => [o.name, o.size]));
   // A full part already up from an earlier compaction has the same name and size: its bytes are the
   // same, since the transcript only grows, so it is not sent again. `force` is for parts written from
   // another copy of the transcript, where the same name and size say nothing about the bytes.
   for (const c of [...plan].reverse()) {
     if (!force && have.get(partName(c.at)) === c.len) continue;
-    await putPart(claudeId, c.at, whole.subarray(c.at, c.at + c.len), 'mirror compact');
+    await putPart(claudeId, c.at, await src.read(c.at, c.len), 'mirror compact');
   }
   const keep = new Set(plan.map((c) => partName(c.at)));
   const stale = [...have.keys()].filter((n) => !keep.has(n));
@@ -272,7 +297,10 @@ async function replaceParts(claudeId, whole, { force = false } = {}) {
  */
 export async function mirrorCompact(claudeId) {
   const chunks = await fetchParts(claudeId);
-  if (chunks.length > 1) await replaceParts(claudeId, assemble(chunks));
+  if (chunks.length > 1) {
+    const whole = assemble(chunks);
+    await replaceParts(claudeId, bufferSource(whole), whole.length);
+  }
   return chunks.length;
 }
 

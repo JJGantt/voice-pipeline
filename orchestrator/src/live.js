@@ -17,6 +17,8 @@
 //                   closed lid: nothing to fix in code, and the 15s DOWN deadline still covers an outage.
 //   responder unreachable - this machine's network reached the internet but not the responder.
 //   answered <status> - the responder answered, with an error.
+// A beat this process sent late is none of these: something blocked it (`stalled`), and the responder can
+// only read that silence as the machine being off the network. It is an occurrence naming the stall.
 // The fingerprint is the first line only (responder lib/store.js), so the cause and the probe's result
 // ride on a second line without splitting the count.
 import fs from 'node:fs';
@@ -26,6 +28,7 @@ import path from 'node:path';
 const LIVE_MS = Number(process.env.LIVE_MS || 5000);
 const LIVE_TIMEOUT_MS = 5000;
 const MISS_LOG_MS = 60000;
+const STALL_MS = 5000;   // a whole beat missed
 const PROBE_URL = 'https://1.1.1.1/cdn-cgi/trace';
 const PROBE_TIMEOUT_MS = 3000;
 // Error codes only this machine's own network stack produces: the connection never left it.
@@ -36,6 +39,12 @@ const LOCAL_CODES = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'ENETDOWN', 'EADDRNO
 export function classifyMiss(code, probeOk) {
   if (LOCAL_CODES.has(code)) return 'network down';
   return probeOk ? 'responder unreachable' : 'network down';
+}
+
+/** Milliseconds a beat was late by, `sinceLast` after the one before, when this process was blocked; else 0. */
+export function stalled(sinceLast, every = LIVE_MS) {
+  const late = sinceLast - every;
+  return late >= STALL_MS ? late : 0;
 }
 
 function causeOf(e) {
@@ -83,6 +92,14 @@ export function startLive(machine, { url = process.env.OPS_LIVE_URL || 'https://
     }).then((r) => { if (!r.ok) miss(`answered ${r.status}`, url); }, failed);
   };
   beat();
-  const timer = setInterval(beat, LIVE_MS);
+  // The monotonic clock: a step of the wall clock at a time sync is not a stall.
+  let last = performance.now();
+  const timer = setInterval(() => {
+    const late = stalled(performance.now() - last);
+    last = performance.now();
+    // Not on the Mac, where a late timer is a closed lid.
+    if (late && process.platform !== 'darwin') console.warn(`[live] this process was blocked for ${Math.round(late / 1000)}s and sent no /live beat`);
+    beat();
+  }, LIVE_MS);
   return () => clearInterval(timer);
 }
