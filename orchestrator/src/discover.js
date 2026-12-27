@@ -72,11 +72,26 @@ export function pidAlive(pid) {
 }
 
 /** The conversation process `pid` is in, from Claude Code's own record; null when it has none. */
+// A record that parsed but no longer says what is read from it: Claude Code changed its format, and every
+// session here would quietly disappear from the lists or stop showing whether it works. Once per process.
+const STATUSES = new Set(['busy', 'idle', 'waiting', 'shell']);
+const oddRecords = new Set();
+function reportOddRecord(pid, d) {
+  const wrong = [
+    typeof d.sessionId !== 'string' && 'no sessionId', typeof d.cwd !== 'string' && 'no cwd',
+    d.status != null && !STATUSES.has(d.status) && `unknown status ${JSON.stringify(d.status)}`,
+  ].filter(Boolean);
+  if (!wrong.length || oddRecords.has(pid)) return;
+  oddRecords.add(pid);
+  console.error(`[discover] Claude Code's session record is not in the form this reads: ${wrong.join(', ')}`);
+}
+
 export function sessionOf(pid) {
   // No file: not a Claude Code process, or one that has not written its record yet (it does within
   // a second of starting, so the next look finds it).
   let d = readRecord(`${pid}.json`);
   if (d && typeof d.parkedJobId === 'string') d = jobRecord(d.parkedJobId) || d;
+  if (d) reportOddRecord(String(pid), d);
   if (!d || typeof d.sessionId !== 'string' || typeof d.cwd !== 'string') return null;
   return {
     claudeId: d.sessionId, cwd: d.cwd,

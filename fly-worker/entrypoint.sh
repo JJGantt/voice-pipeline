@@ -8,11 +8,17 @@ exec > >(tee -a /data/worker.log) 2>&1
 # CLAUDE CODE STAYS CURRENT on a machine that runs for weeks between deploys. Each version goes into its
 # own prefix and the `claude` link moves only after the new one has run, so an install that dies half
 # way (it took the Pi's CLI down on 2026-10-15) leaves the old one in place.
+report() {
+  echo "ERROR: [update-claude] $1" >&2
+  python3 -c 'import sys, ops_report as ops
+ops.install(machine="fly", service="voice-worker"); ops.report(sys.argv[1]); ops.flush()' "[update-claude] $1" || true
+}
 update_claude() {
   local want have dir
-  want=$(npm view @anthropic-ai/claude-code version 2>/dev/null) || return
+  want=$(npm view @anthropic-ai/claude-code version 2>/dev/null)
   have=$(claude --version 2>/dev/null | awk '{print $1}')
-  [ -n "$want" ] && [ "$want" != "$have" ] || return
+  [ -n "$want" ] || { report "npm view found no Claude Code version; staying on $have"; return; }
+  [ "$want" != "$have" ] || return
   dir=/opt/claude-$want
   if npm install -g --prefix "$dir" "@anthropic-ai/claude-code@$want" >/dev/null 2>&1 \
      && "$dir/bin/claude" --version >/dev/null 2>&1; then
@@ -20,7 +26,7 @@ update_claude() {
     find /opt -maxdepth 1 -name 'claude-*' ! -path "$dir" -exec rm -rf {} +
     echo "claude updated $have -> $want" >&2
   else
-    rm -rf "$dir"; echo "claude update to $want failed; still on $have" >&2
+    rm -rf "$dir"; report "installing Claude Code $want failed; staying on $have"
   fi
 }
 # The history on /data kept bounded: the worker log to its last 50,000 lines and Claude's run
