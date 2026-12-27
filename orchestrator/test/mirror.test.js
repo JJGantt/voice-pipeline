@@ -236,3 +236,36 @@ test('a compaction writes its parts last offset first and skips full parts alrea
     assert.equal(whole.toString(), text + '{"f":"ffffffffff"}\n');
   } finally { delete process.env.MIRROR_MAX_PART; s.restore(); }
 });
+
+test('a session resumed from a mirror written on a machine with another home path keeps every byte it adds', async () => {
+  const s = stubStorage();
+  const { mirrorOffsetAfterDown } = await import('../src/mirror.js');
+  try {
+    // A home that is not this machine's, and of a different length whichever machine runs the test.
+    const foreign = ['/Users/jaredgantt', '/home/jaredgantt', '/data/home'].find((h) => h !== os.homedir() && h.length !== os.homedir().length);
+    const there = `{"cwd":"${foreign}/repos/x"}\n{"file":"${foreign}/a","also":"${foreign}/b"}\n`;
+    s.parts.set(0, Buffer.from(there.slice(0, 30)));
+    s.parts.set(30, Buffer.from(there.slice(30)));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-moved-'));
+    const file = await mirrorDown('conv-moved', dir);
+    const here = there.split(foreign).join(os.homedir());
+    assert.equal(fs.readFileSync(file, 'utf8'), here);
+    assert.equal(mirrorOffsetAfterDown('conv-moved', file), 0);
+    fs.appendFileSync(file, '{"text":"the follow-up"}\n');
+    const at = await mirrorUp('conv-moved', file, mirrorOffsetAfterDown('conv-moved', file));
+    assert.equal(at, fs.statSync(file).size);
+    fs.appendFileSync(file, '{"text":"and its answer"}\n');
+    assert.equal(await mirrorUp('conv-moved', file, at), fs.statSync(file).size);
+    const again = await mirrorDown('conv-moved', fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-back-')));
+    assert.equal(fs.readFileSync(again, 'utf8'), here + '{"text":"the follow-up"}\n{"text":"and its answer"}\n');
+    // Now identical to the mirror: appended to, not replaced.
+    assert.equal(mirrorOffsetAfterDown('conv-moved', again), fs.statSync(again).size);
+  } finally { s.restore(); }
+});
+
+test('localize rewrites the Mac, Pi and Fly homes to this one, whole segments only', async () => {
+  const { localize } = await import('../src/mirror.js');
+  const here = os.homedir();
+  const out = localize('{"a":"/Users/jaredgantt/x","b":"/home/jaredgantt/y","c":"/data/home/repos/z","d":"/data/home","e":"/data/homepage/q"}');
+  assert.equal(out, `{"a":"${here}/x","b":"${here}/y","c":"${here}/repos/z","d":"${here}","e":"/data/homepage/q"}`);
+});

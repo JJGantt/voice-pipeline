@@ -36,13 +36,16 @@ const auth = (extra = {}) => ({ apikey: key(), Authorization: `Bearer ${key()}`,
 const partName = (offset) => `${String(offset).padStart(12, '0')}.part`;
 
 /** The homes a transcript can have been written under. Rewriting is what makes it portable. */
-const HOMES = ['/Users/jaredgantt', '/home/jaredgantt'];
+const HOMES = ['/Users/jaredgantt', '/home/jaredgantt', '/data/home'];   // the Mac, the Pi, Fly
 
-/** Rewrite every path in a transcript to this machine's home. */
+/** Rewrite every path in a transcript to this machine's home. Whole path segments only: `/data/home`
+ * is short enough to begin another name (`/data/homepage`). */
 export function localize(text) {
   const here = os.homedir();
   let out = text;
-  for (const h of HOMES) if (h !== here) out = out.split(h).join(here);
+  for (const h of HOMES) {
+    if (h !== here) out = out.replace(new RegExp(`${h.replace(/[/.]/g, '\\$&')}(?![A-Za-z0-9_.-])`, 'g'), () => here);
+  }
   return out;
 }
 
@@ -199,6 +202,15 @@ async function uploadTail(claudeId, transcriptPath, offset) {
   if (cut < 0) return reached();   // nothing but a line still being written
   const body = buf.subarray(0, cut + 1);
 
+  // From the start, the file IS the mirror: whatever is up was written from another copy of it (a
+  // machine with a different home path, whose byte offsets are not this file's: `mirrorOffsetAfterDown`),
+  // so it is replaced whole and not appended to.
+  if (from === 0) {
+    await replaceParts(claudeId, body, { force: true });
+    uploadedTo.set(claudeId, body.length);
+    return body.length;
+  }
+
   // In order, each counted as it lands, so a failure part-way leaves the mirror contiguous to there.
   let to = from;
   for (const c of cuts(body)) {
@@ -229,13 +241,14 @@ async function compactFromFile(claudeId, transcriptPath, to) {
   await replaceParts(claudeId, whole);
 }
 
-async function replaceParts(claudeId, whole) {
+async function replaceParts(claudeId, whole, { force = false } = {}) {
   const plan = cuts(whole);
   const have = new Map((await listParts(claudeId)).map((o) => [o.name, o.size]));
   // A full part already up from an earlier compaction has the same name and size: its bytes are the
-  // same, since the transcript only grows, so it is not sent again.
+  // same, since the transcript only grows, so it is not sent again. `force` is for parts written from
+  // another copy of the transcript, where the same name and size say nothing about the bytes.
   for (const c of [...plan].reverse()) {
-    if (have.get(partName(c.at)) === c.len) continue;
+    if (!force && have.get(partName(c.at)) === c.len) continue;
     await putPart(claudeId, c.at, whole.subarray(c.at, c.at + c.len), 'mirror compact');
   }
   const keep = new Set(plan.map((c) => partName(c.at)));
@@ -349,7 +362,28 @@ export async function mirrorDown(claudeId, cwd, { movedMidTurn = false, from = '
   const dir = projectDir(cwd);
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `${claudeId}.jsonl`);
-  const text = localize(assemble(chunks).toString('utf8'));
-  fs.writeFileSync(file, movedMidTurn ? unmarkMoveInterrupt(text, { from, to }) : text, { mode: 0o600 });
+  const mirrored = assemble(chunks);
+  const text = localize(mirrored.toString('utf8'));
+  const local = Buffer.from(movedMidTurn ? unmarkMoveInterrupt(text, { from, to }) : text, 'utf8');
+  fs.writeFileSync(file, local, { mode: 0o600 });
+  // What this process knew of the mirror was about an earlier stay of the conversation here.
+  uploadedTo.delete(claudeId);
+  partCount.delete(claudeId);
+  if (local.equals(mirrored)) rewritten.delete(claudeId); else rewritten.add(claudeId);
   return file;
+}
+
+// Conversations whose local file, as mirrorDown wrote it, is not byte for byte what the mirror holds.
+const rewritten = new Set();
+
+/**
+ * The `mirror_offset` for a session just resumed from `mirrorDown`'s `file`. Parts are named by the byte
+ * offset they start at IN THE FILE THEY WERE READ FROM, and the home path rewritten on the way down is a
+ * different length on each machine (as are the records of a mid-turn move), so this file's offsets are not
+ * the mirror's: a tail appended at this file's size would start inside the mirror's range, and `assemble`
+ * would drop the start of it as overlap. Such a session starts from 0, which makes its first upload
+ * replace the mirror with this file. A file identical to the mirror carries on from its size.
+ */
+export function mirrorOffsetAfterDown(claudeId, file) {
+  return rewritten.has(claudeId) ? 0 : fs.statSync(file).size;
 }
