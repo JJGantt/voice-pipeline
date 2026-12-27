@@ -229,6 +229,27 @@ ones with nothing mirrored cannot move; they are named in the answer and reporte
 session Jared opened by hand or typed into at the Mac never moves (`route.js` `staysOnMachine`): it is
 work in front of him, and a closed lid or a Wi-Fi drop must not take it away.
 
+**A message accepted for a session is in the conversation that carries on, once, or it is an error**
+(`orchestrator/src/undelivered.js`). The mirror ends at the last upload, so words that reached a machine as
+it lost its network are only in its own transcript, while their command already reads `done`; and
+`desk_sessions.working` reads false, because the write that sets it at a turn's start needs the same network.
+So neither the command's status nor `working` says whether anything was lost. Two checks do:
+
+- **The machine taking over** (`recoverUndelivered`, in `resume_mirrored` on the Mac, the Pi and Fly, so for an
+  evacuation, the hub's and data-layer's failover and a transfer alike) compares the `desk_commands` that
+  carried words to the conversation with the mirrored transcript, and sends the missing ones with the resume,
+  oldest first, under the sender's message id. A message counts as there only once the model read it (a `user`
+  record or a `queued_command`): one still queued behind a turn (`enqueue` alone) is not given to a resumed
+  session. Commands older than 10 minutes before the mirror's last record are not looked at, since the mirror
+  would hold them. A command the source claimed and never finished is taken over only when the source is
+  silent (`payload.evacuated`, or no heartbeat for 45 s), and is finished first so its sweep does not send it
+  again. `confirmCarried` marks each `carried to <session>` and reports one that is not in the conversation
+  within 3 minutes. A lost slash command is reported, not sent, because inside a prompt it is only text.
+- **The machine that comes back** (`reportUncarried`, at the fence below) reads the prompts in its own
+  transcript past what it uploaded and reports each one no command shows as carried. That is the only check
+  that sees words typed at the keyboard or in the Claude app, which no command holds. They are not sent from
+  there: the conversation has moved on, and the error carries the words and the file.
+
 Every command pi-desk sends to the Mac (a hand-off, a transfer, a moved resume) must be claimed within
 20 s (`confirmMac`, `pi-desk/macConfirm.js`): the Mac's presence row takes 90 s to go stale, so a Mac that
 has just frozen, or gone back to sleep after a few seconds' dark wake, still looks awake, and a command left

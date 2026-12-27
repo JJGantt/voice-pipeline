@@ -12,6 +12,14 @@ function headers(extra = {}) {
   };
 }
 
+/** One PostgREST call, parsed, for modules shared with pi-desk, which hands in its own `sb`. */
+export async function sb(path, init = {}) {
+  const res = await fetch(`${base()}/${path}`, { ...init, headers: headers(init.headers) });
+  const text = await res.text();
+  if (!res.ok) throw new Error(`${path.split('?')[0]} ${res.status}: ${text.slice(0, 160)}`);
+  return text ? JSON.parse(text) : null;
+}
+
 const base = () => `${config.SUPABASE_URL}/rest/v1`;
 
 // Fetch the single focus row (id=1). Returns the row object or null.

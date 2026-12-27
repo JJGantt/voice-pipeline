@@ -31,7 +31,8 @@ const exec = promisify(execFile);
 import { refuseUnsigned } from './desksign.js';
 import { pendingCommands, claimCommand, finishCommand, upsertDeskSession, deskSession, deskSessionForCommand,
          patchDeskSession, deadLetterCommand, abandonedClaims, insertCommand, patchDeskSessionIf,
-         deskSessionsFor, workerPresence } from './supabase.js';
+         deskSessionsFor, workerPresence, sb } from './supabase.js';
+import { recoverUndelivered, confirmCarried } from './undelivered.js';
 import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
          MOVED_DEAD_MARKER, evacuateVerdict, DESK_WORKER } from './route.js';
 import { awaitSessionOn, sessionOf, awaitNotWaiting, rowProcessGone } from './discover.js';
@@ -452,8 +453,11 @@ async function run(cmd) {
     const sessionId = `mac-${cmd.id.slice(0, 8)}`;
     // A follow-up rides along when the session's machine was asleep and the sender moved the session
     // here to deliver it (data-layer deliverFollowUp, the hub's session followup).
-    const prompt = await withAttachments((cmd.payload || {}).prompt, cmd.payload) || null;
-    if (prompt && !moved) expectPrompt(sessionId, prompt, (cmd.payload || {}).msg || cmd.id);
+    // With it goes anything the machine it left had accepted that the mirror does not hold (undelivered.js).
+    const { prompt, msg, carried } = await recoverUndelivered({ sb, cmd, file, here: 'the Mac', label: 'commands',
+      prompt: await withAttachments((cmd.payload || {}).prompt, cmd.payload) || null });
+    const size = transcriptSize(file);
+    if (prompt && (carried.length || !moved)) expectPrompt(sessionId, prompt, msg);
     noteLaunch(sessionId, prompt, file);
     beginLaunch();   // until the row exists — see open_session below
     try {
@@ -475,6 +479,8 @@ async function run(cmd) {
         active_at: new Date().toISOString(),
       });
       watchLaunched({ id: sessionId, transcript_path: file }, () => noteStarted(tty));   // as resume_session above
+      confirmCarried({ sb, carried, session: sessionId, file, size, source: from, label: 'commands' })
+        .catch((e) => console.error('[commands] confirming recovered messages:', e.message));
       return `resumed ${claudeId.slice(0, 8)} here (${how})`;
     } finally { endLaunch(); }
   }
@@ -500,7 +506,7 @@ async function run(cmd) {
       if (!won.length) continue;   // it moved or ended while this ran
       try {
         await run({ id: crypto.randomUUID(), kind: 'resume_mirrored',
-                    payload: mirroredPayload(row, { target: 'mac', from: machine,
+                    payload: mirroredPayload(row, { target: 'mac', from: machine, evacuated: true,
                                                     prompt: row.working ? MOVED_DEAD_MARKER(machine) : null }) });
         moved.push(row.id);
       } catch (e) {

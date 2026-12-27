@@ -81,7 +81,7 @@ export function sessionModel(v) {
  * movable session (Claude, with a conversation bound) can be resumed this way on any machine, because
  * the conversation is in the mirror.
  */
-export function mirroredPayload(row, { target, from, prompt = null, msg = null, moved = null, midTurn = false, attachments = null } = {}) {
+export function mirroredPayload(row, { target, from, prompt = null, msg = null, moved = null, midTurn = false, attachments = null, evacuated = false } = {}) {
   const model = sessionModel(row.model);
   return {
     target, claude_session_id: row.claude_session_id, repo: row.repo, label: row.label || null,
@@ -92,6 +92,9 @@ export function mirroredPayload(row, { target, from, prompt = null, msg = null, 
     ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
     ...(msg ? { msg } : {}),
     ...(moved ? { moved, mid_turn: !!midTurn } : {}),
+    // The machine it left has stopped answering, so what that one claimed and never finished is the
+    // destination's to deliver (undelivered.js).
+    ...(evacuated ? { evacuated: true } : {}),
   };
 }
 

@@ -20,11 +20,12 @@
 // own.
 import { config } from './config.js';
 import { deskSession, deskSessionsFor, deskRowsOf, patchDeskSession, upsertDeskSession, residentElsewhere,
-         insertCommand } from './supabase.js';
+         insertCommand, sb } from './supabase.js';
+import { reportUncarried } from './undelivered.js';
 import { movedTo, RESTARTED_MARKER } from './route.js';
 import { sweepStashedPrompts } from './handoff.js';
 import { claudeProcesses } from './discover.js';
-import { mirrorUp, mirrorReset } from './mirror.js';
+import { mirrorUp, mirrorReset, mirroredTo } from './mirror.js';
 import { readTail, turnBoundary, TEXT_MAX } from './transcripts.js';
 import { syncSessionWatch, watchTranscript, reportTurnEnd } from './sessionWatch.js';
 import { relayFirstReply } from './relay.js';
@@ -166,10 +167,15 @@ export function beginHandover(claudeId) {
  * Mac was asleep or unreachable, and two processes on one conversation diverge. The row is not
  * written back to resident.
  */
-async function fence(id, tty, where) {
+async function fence(id, tty, where, { row = null, file = null, startedAt = 0 } = {}) {
   if (!fenced.has(id)) {
     fenced.add(id);
     console.error(`[desk-sessions] ${id} was moved to ${where} while this machine was away; closed the local copy`);
+    // Words this copy took that never went up are in no other: whatever the move did not carry is reported.
+    if (row?.claude_session_id && file) {
+      reportUncarried({ sb, name: id, row, file, startedAt, where, label: 'desk-sessions',
+                        offset: Math.max(row.mirror_offset || 0, mirroredTo(row.claude_session_id)) });
+    }
   }
   if (tty) await closeTabForTty(tty);
 }
@@ -191,7 +197,8 @@ async function adopt(s, elsewhere) {
   // A process left running from before its session was moved elsewhere is closed, not revived. One
   // started after the move is a resume by hand, and is the user's.
   const where = movedTo(existing || { claude_session_id: s.claudeId, status: null }, elsewhere, s.startedAt);
-  if (where) return fence(existing?.id || `mac-${s.claudeId.slice(0, 8)}`, s.tty, where);
+  if (where) return fence(existing?.id || `mac-${s.claudeId.slice(0, 8)}`, s.tty, where,
+                          { row: existing, file: s.transcriptPath, startedAt: s.startedAt });
   if (existing) {
     // The same conversation running again — `claude --resume` by hand, in a new tab. Revive the row
     // rather than making a second one: its label, its origin and its history are still right.
@@ -553,7 +560,7 @@ export async function tick() {
     if (proc) claimed.add(proc.pid);
     const where = proc ? movedTo(row, elsewhere, proc.startedAt) : null;
     if (where) {
-      try { await fence(row.id, row.tty, where); } catch (e) { console.error(`[desk-sessions] fencing ${row.id}:`, e.message); }
+      try { await fence(row.id, row.tty, where, { row, file: proc.transcriptPath || row.transcript_path, startedAt: proc.startedAt }); } catch (e) { console.error(`[desk-sessions] fencing ${row.id}:`, e.message); }
       row.status = 'fenced';   // not watched, not reaped
       continue;
     }

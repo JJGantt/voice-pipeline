@@ -127,6 +127,8 @@ export function unmarkMoveInterrupt(text, { from = 'pi', to = 'mac' } = {}) {
 // conversation, each starting where the last one ended, keeps the parts contiguous.
 const uploadedTo = new Map();
 const inFlight = new Map();
+/** How far this process has uploaded a conversation: past the row's `mirror_offset` when that write failed. */
+export const mirroredTo = (claudeId) => uploadedTo.get(claudeId) || 0;
 // Parts each conversation has in storage, as this process last knew it (listed once, then counted).
 const partCount = new Map();
 const COMPACT_AT = 20;

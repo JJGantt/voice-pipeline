@@ -39,7 +39,7 @@ import { readTail, liveSessions, evict, pickEviction, typeInto, interruptPane } 
 import { turnBoundary, TEXT_MAX } from '../orchestrator/src/transcripts.js';
 // Pictures attached in the hub, fetched to this machine for the session to read — shared with the Mac.
 import { sweepOld } from '../orchestrator/src/sweepFiles.js';
-import { withAttachments, sweepStashedPrompts, noteLaunch } from '../orchestrator/src/handoff.js';
+import { withAttachments, sweepStashedPrompts, noteLaunch, transcriptSize } from '../orchestrator/src/handoff.js';
 import { loginExpiresAt } from '../orchestrator/src/login.js';
 // Which conversation a process is in, from Claude Code's own record — shared with the Mac, which
 // reads the same files for the same reason.
@@ -60,7 +60,8 @@ import { markTurnStart } from '../orchestrator/src/turnStart.js';
 
 // Shared with the Mac rather than reimplemented: both halves of a transfer must agree byte for
 // byte on what a mirrored transcript is.
-import { mirrorUp, mirrorDown, mirrorReset, mirrorHas, mirrorOffsetAfterDown } from '../orchestrator/src/mirror.js';
+import { mirrorUp, mirrorDown, mirrorReset, mirrorHas, mirrorOffsetAfterDown, mirroredTo } from '../orchestrator/src/mirror.js';
+import { recoverUndelivered, confirmCarried, reportUncarried } from '../orchestrator/src/undelivered.js';
 // Where work goes when this machine cannot take it now, shared with the Mac (route.js).
 import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
          MOVED_DEAD_MARKER, RESTARTED_MARKER, evacuateVerdict, staysOnMachine, movedTo, DESK_WORKER } from '../orchestrator/src/route.js';
@@ -599,10 +600,15 @@ const handingOver = new Set();
  * while this machine was unreachable. Its row is not written back to resident, and nothing of it is
  * mirrored again — the row's status already stops mirrorAsWritten.
  */
-async function fence(name, where) {
+async function fence(name, where, row, startedAt) {
   if (!fenced.has(name)) {
     fenced.add(name);
     console.error(`[pi-desk] ${name} was moved to ${where} while this machine was away; closed the local copy`);
+    // Words this copy took that never went up are in no other: whatever the move did not carry is reported.
+    if (row?.claude_session_id && row.transcript_path) {
+      reportUncarried({ sb, name, row, file: row.transcript_path, startedAt, where, label: 'pi-desk',
+                        offset: Math.max(row.mirror_offset || 0, mirroredTo(row.claude_session_id)) });
+    }
   }
   await evict(name);
 }
@@ -643,7 +649,7 @@ async function reconcileSessions() {
     const row = rows?.[0] || null;
     if (handingOver.has(name)) continue;
     const where = movedTo(row, elsewhere, created);
-    if (where) { await fence(name, where); continue; }
+    if (where) { await fence(name, where, row, created); continue; }
     // Which conversation the session is in, from its process's own record (orchestrator/src/
     // discover.js) — including after a `/clear`, which starts a new one inside the same process. Until
     // claude has written that record (its first second or so) the row keeps what it had.
@@ -1346,12 +1352,16 @@ async function run(cmd) {
     if (!file) throw new Error(`nothing has been mirrored for ${claudeId}`);
     // A follow-up rides along when its session's machine was asleep and the sender moved the session
     // here to deliver it (data-layer deliverFollowUp, the hub's session followup).
-    const prompt = await withAttachments((cmd.payload || {}).prompt, cmd.payload) || null;
-    return startSession({ name, resumeId: claudeId, commandId: cmd.id, prompt,
-                          msg: prompt ? ((cmd.payload || {}).msg || cmd.id) : null,
-                          // Named from the command, so a follow-up sent to the machine it left can be
-                          // forwarded to it before it exists (moved.js).
-                          reuse: `hub-${name}-${cmd.id.slice(0, 8)}`,
+    // With it goes anything the machine it left had accepted that the mirror does not hold (undelivered.js).
+    const { prompt, msg, carried } = await recoverUndelivered({ sb, cmd, file, here: machineName(MACHINE), label: 'pi-desk',
+      prompt: await withAttachments((cmd.payload || {}).prompt, cmd.payload) || null });
+    const size = transcriptSize(file);
+    // Named from the command, so a follow-up sent to the machine it left can be forwarded to it before
+    // it exists (moved.js).
+    const session = `hub-${name}-${cmd.id.slice(0, 8)}`;
+    const detail = await startSession({ name, resumeId: claudeId, commandId: cmd.id, prompt,
+                          msg: prompt ? msg : null,
+                          reuse: session,
                           label: (cmd.payload || {}).label || null,
                           model: (cmd.payload || {}).model || null,
                           origin: (cmd.payload || {}).origin || 'dispatched',
@@ -1360,6 +1370,9 @@ async function run(cmd) {
                           note: moved ? movedNote({ why: moved, from, to: MACHINE,
                                                     how: self ? 'self' : midTurn ? 'mid_turn' : 'between_turns' }) : null,
                           mirrorOffset: mirrorOffsetAfterDown(claudeId, file) });
+    confirmCarried({ sb, carried, session, file, size, source: from, label: 'pi-desk' })
+      .catch((e) => console.error('[pi-desk] confirming recovered messages:', e.message));
+    return detail;
   }
 
   // A machine stopped answering (the ops responder's /live, health/responder): every session it held
@@ -1394,7 +1407,7 @@ async function run(cmd) {
         // runCommand, not run: a resume with no room here goes on to the next machine (Fly when the
         // Mac is the one that died) instead of being forced onto a full Pi.
         await runCommand({ id: randomUUID(), kind: 'resume_mirrored',
-                           payload: mirroredPayload(row, { target: MACHINE, from: machine,
+                           payload: mirroredPayload(row, { target: MACHINE, from: machine, evacuated: true,
                                                            prompt: row.working ? MOVED_DEAD_MARKER(machine) : null }) });
         moved.push(row.id);
       } catch (e) {
