@@ -53,6 +53,7 @@ import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/sr
 import { createRequire } from 'node:module';
 import { setupCgroups, limitSession, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
 import { growthMb } from './usage.js';
+import { createStealWatch } from './cpusteal.js';
 import { syncSessionWatch, watchTranscript, reportTurnEnd, expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { relayFirstReply } from '../orchestrator/src/relay.js';
 import { markTurnStart } from '../orchestrator/src/turnStart.js';
@@ -533,9 +534,12 @@ function hostStats(residentCount) {
     console.error('[pi-desk] reading /proc/meminfo for the heartbeat:', e.message);
   }
   if (Number.isFinite(residentCount)) stats.sessions = residentCount;
+  const steal = stealWatch?.({ sessions: stats.sessions });
+  if (steal != null) stats.cpu_steal_pct = steal;
   return stats;
 }
 
+const stealWatch = FLY ? createStealWatch() : null;   // only a shared Fly VM is throttled
 let lastResidentCount = null;   // set by reconcileSessions, read by the next heartbeat
 
 // The next beat (PRESENCE_MS later) writes the row again, so one failed write heals itself.

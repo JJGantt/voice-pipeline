@@ -90,3 +90,9 @@ copies the sources into the build context (gitignored) and bakes in the newest C
 ## Cost
 
 shared-cpu-2x with 4GB, billed only while running, plus a 10GB volume (about $1.50/month).
+
+The two cores are shared: past 1/16 of each, the machine runs on burst credit, and several sessions doing
+heavy work at once (repo scans, test suites, fuzzing) spend it. Fly then withholds most of the CPU and
+everything here crawls until the load drops. `pi-desk/cpusteal.js` reads that on each heartbeat, reports it
+as an occurrence once per episode (`[cpusteal] Fly withheld N% …`) and publishes `cpu_steal_pct` in the
+heartbeat's `info`. Admission counts memory only, so a throttled machine still takes sessions.
