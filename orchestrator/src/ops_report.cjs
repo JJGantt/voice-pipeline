@@ -13,7 +13,8 @@
 //
 // Env: OPS_TOKEN (required to send), OPS_URLS (comma list, first that answers wins; default the Fly
 // responder), OPS_SPOOL (a file that holds what could not be sent, so a crash or an outage loses
-// nothing; default in the OS temp dir). OPS_TOKEN and OPS_URLS fall back to ~/.config/ops/env, which the
+// nothing; default in the OS temp dir), OPS_SEND_MS (how long each responder gets to answer; default 8000).
+// OPS_TOKEN and OPS_URLS fall back to ~/.config/ops/env, which the
 // Mac and the Pi both have.
 
 const fs = require('node:fs');
@@ -33,6 +34,7 @@ function machineEnv() {
 const ENV = { ...machineEnv(), ...process.env };
 const URLS = (ENV.OPS_URLS || 'https://ops-responder.fly.dev').split(',').map((s) => s.trim()).filter(Boolean);
 const TOKEN = ENV.OPS_TOKEN || '';
+const SEND_MS = Number(ENV.OPS_SEND_MS) || 8000;
 let MACHINE = process.env.OPS_MACHINE || os.hostname();
 let SERVICE = process.env.OPS_SERVICE || path.basename(process.argv[1] || 'node');
 let SPOOL = process.env.OPS_SPOOL || '';
@@ -58,7 +60,7 @@ async function post(kind, items) {
   for (const u of URLS) {
     try {
       const r = await fetch(`${u}/${kind}`, {
-        method: 'POST', signal: AbortSignal.timeout(8000),
+        method: 'POST', signal: AbortSignal.timeout(SEND_MS),
         headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(items),
       });
@@ -85,7 +87,14 @@ async function flushSpool() {
   } finally { flushing = false; }
 }
 
-async function send(kind, item) {
+// What is on its way and neither accepted nor spooled yet: a crash waits for it (fatal).
+const inFlight = new Map();
+function send(kind, item) {
+  const p = deliver(kind, item);
+  if (kind !== 'beat') { inFlight.set(p, { kind, item }); p.finally(() => inFlight.delete(p)); }
+  return p;
+}
+async function deliver(kind, item) {
   if (await post(kind, [item])) { flushSpool(); return true; }
   // A missed beat is not worth keeping: the next one replaces it, and its absence is the signal.
   if (kind !== 'beat') spoolAppend(kind, item);
@@ -130,11 +139,23 @@ function beat(everyS = 60, info) {
   return send('beat', { machine: MACHINE, service: SERVICE, every_s: everyS, info });
 }
 
-// Crash the way Node would have, after giving the report a moment to leave.
-function fatal(err) {
-  origError(err);
-  const t = setTimeout(() => process.exit(1), 3000);
-  report(err).finally(() => { clearTimeout(t); process.exit(1); });
+// Crash the way Node would have, once everything on its way has been accepted or spooled: this error, and
+// any reported just before it. That includes a crash logged first and then thrown, which report() counts as
+// a repeat of the one still being sent. Each send ends within SEND_MS a responder, so with one down this
+// takes seconds, and only then; a shorter limit exits with the report in no responder and in no spool.
+let dying = false;
+async function fatal(err) {
+  // Printing to a pipe whose reader has gone raises EPIPE, which lands here again.
+  if (!(err && err.code === 'EPIPE')) origError(err);
+  report(err);
+  if (dying) return;
+  dying = true;
+  setTimeout(() => {
+    for (const { kind, item } of inFlight.values()) spoolAppend(kind, item);
+    process.exit(1);
+  }, SEND_MS * URLS.length + 1000);
+  while (inFlight.size) await Promise.allSettled([...inFlight.keys()]);
+  process.exit(1);
 }
 
 function install(opts = {}) {
