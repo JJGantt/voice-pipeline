@@ -598,6 +598,11 @@ async function run(cmd) {
 
 const followUpChains = new Map();
 
+// The words of a command that outlived its signature while its machine was off (desksign.js).
+const keepStale = (cmd, why) => (cmd.kind === 'interrupt_session' ? null
+  : deadLetterCommand(cmd, why).catch((e) => console.error('[commands] dead letter:', e.message)));
+
+
 /** Insert a command for another machine, waking Fly first when it is for Fly. Returns its id. */
 async function sendCommand(kind, payload) {
   if (payload.target === 'fly') await wakeFly();
@@ -619,9 +624,19 @@ async function handResume(row, target, { prompt = null, msg = null, attachments 
   if (target === 'fly') await wakeFly();
   const at = row.transcript_path ? await mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0) : null;
   const now = new Date().toISOString();
-  await patchDeskSession(row.id, { status: 'transferred', ended: now, working: false,
+  // Conditional on the row being as it was read: a second hand-over of the same conversation (an
+  // evacuation, a transfer) that got there first already asked for its copy.
+  const won = await patchDeskSessionIf(row.id, row.status, { status: 'transferred', ended: now, working: false,
                                    ...(at != null ? { mirror_offset: at, mirror_at: now } : {}) });
-  return insertCommand('resume_mirrored', mirroredPayload(row, { target, from: 'mac', prompt, msg, attachments }));
+  if (!won.length) throw new Error(`${row.id} was already picked up elsewhere, so it is not handed over again`);
+  try {
+    return await insertCommand('resume_mirrored', mirroredPayload(row, { target, from: 'mac', prompt, msg, attachments }));
+  } catch (e) {
+    // Nothing was asked to pick it up, so it is left parked and resumable rather than marked as moved.
+    await patchDeskSessionIf(row.id, 'transferred', { status: 'evicted' })
+      .catch((e2) => console.error(`[commands] parking ${row.id} after a failed hand-over:`, e2.message));
+    throw e;
+  }
 }
 
 /** Hand a command this Mac cannot run (a Reroute) to the next machine. Returns the verdict. */
@@ -736,7 +751,7 @@ async function drain() {
   drainAgain = false;
   try {
     for (const cmd of await pendingCommands()) {
-      if (await refuseUnsigned(cmd, { claim: claimCommand, finish: finishCommand })) continue;
+      if (await refuseUnsigned(cmd, { claim: claimCommand, finish: finishCommand, keep: keepStale })) continue;
       const ageS = (Date.now() - new Date(cmd.created).getTime()) / 1000;
       // Late: a laptop that was asleep must not wake up and open every terminal queued in the
       // meantime, and the work must still happen, so it goes to Fly. Not a command already for Fly,
@@ -746,7 +761,7 @@ async function drain() {
       // A stop is for the turn running when it was pressed; late, it would stop whatever runs now.
       if (cmd.kind === 'interrupt_session' && ageS > config.COMMAND_TTL_S && (!target0 || target0 === 'mac')) {
         if (await claimCommand(cmd.id)) {
-          console.log(`[commands] ${cmd.id} (interrupt_session) expired unrun after ${Math.round(ageS)}s — dropped`);
+          console.warn(`[commands] ${cmd.id} (interrupt_session) expired unrun after ${Math.round(ageS)}s — dropped`);
           await finishCommand(cmd.id, 'expired', `not run: ${Math.round(ageS)}s old`);
         }
         continue;
@@ -817,7 +832,7 @@ async function sweepAbandonedClaims() {
     const cutoff = new Date(Date.now() - CLAIM_STALE_S * 1000).toISOString();
     for (const cmd of await abandonedClaims('desk', cutoff)) {
       // Signed like any row this machine acts on: sending it to Fly signs it afresh with this Mac's key.
-      if (await refuseUnsigned(cmd, { claim: async () => true, finish: finishCommand })) continue;
+      if (await refuseUnsigned(cmd, { claim: async () => true, finish: finishCommand, keep: keepStale })) continue;
       // It ran: this process says so, or the session it started carries its id (a restart between the
       // launch and the write). Sent to Fly, the work would happen twice.
       const ran = ranUnrecorded.has(cmd.id) ? ranUnrecorded.get(cmd.id)

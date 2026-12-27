@@ -27,7 +27,11 @@ const SESSIONS_DIR = process.env.CLAUDE_SESSIONS_DIR || path.join(os.homedir(), 
 
 function readRecord(file) {
   try { return JSON.parse(fs.readFileSync(path.join(SESSIONS_DIR, file), 'utf8')); }
-  catch { return null; }
+  catch (e) {
+    // Gone (the process exited) and half-written are ordinary; a record that cannot be read is not.
+    if (e.code && e.code !== 'ENOENT') console.warn('[discover] reading %s:', file, e.message);
+    return null;
+  }
 }
 
 /**

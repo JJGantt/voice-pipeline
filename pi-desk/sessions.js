@@ -12,12 +12,13 @@
 // last resort, taken only when a new session needs a slot.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { awaitSession, sessionOf } from '../orchestrator/src/discover.js';
+import { awaitSession, awaitNotWaiting, sessionOf } from '../orchestrator/src/discover.js';
 import { awaitCodexSession } from '../orchestrator/src/codex.js';
 import { typeable, transcriptSize, awaitSubmitted, awaitTranscript, awaitLaunched } from '../orchestrator/src/handoff.js';
 import { expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { stopTurn } from '../orchestrator/src/interrupt.js';
 import { removeSessionCgroup } from './cgroups.js';
+import { perSession } from './finish.js';
 import { loadTmuxBuffer, reviveLostSocket } from '../orchestrator/src/tmux.js';
 import { listHubSessions, listPanes } from './tmuxlist.js';
 
@@ -76,17 +77,30 @@ export async function liveSessions() {
  * and dead-lettered with the user's words instead of reported as delivered.
  *
  * A session busy mid-turn needs no waiting: Claude Code queues a submitted message and writes it to the
- * transcript at once. A session blocked on a permission prompt is refused, because the keys would go to
- * the dialog and the Enter would answer it. The drain loop runs commands one at a time and this does not
- * return until the message is confirmed, which is what serialises two messages to one session.
+ * transcript at once. A session blocked on a permission prompt is waited for, because the keys would go
+ * to the dialog and the Enter would answer it. Messages to one session are typed one at a time, each
+ * confirmed before the next.
  */
-export async function typeInto(target, text, { expect = null, cmd = null } = {}) {
+export function typeInto(target, text, opts) {
+  return typing(target, () => typeNow(target, text, opts));
+}
+const typing = perSession();
+// Claude Code times its own dialogs out at two minutes; this is only the bound past that.
+const DIALOG_WAIT_MS = 5 * 60 * 1000;
+
+async function typeNow(target, text, { expect = null, cmd = null } = {}) {
   const pane = (await liveSessions()).find((l) => l.name === target && l.alive);
   if (!pane?.pid) throw new Error(`${target} is not running`);
   // A session launched a moment ago may not have written its record yet; it does within a second.
-  const s = await awaitPaneSession(pane);
+  let s = await awaitPaneSession(pane);
   if (!s) throw new Error(`${target} has no ${pane.agent === 'codex' ? 'Codex rollout open' : 'Claude Code session record'} — it has not started`);
-  if (s.waiting) throw new Error(`${target} is waiting on a ${s.waiting} — not typing into it`);
+  // The keys would go to the dialog and the Enter would answer it, so the words wait for it to clear.
+  if (s.waiting) {
+    console.log(`[pi-desk] ${target} is on a ${s.waiting}; holding the follow-up until it clears`);
+    try { s = await awaitNotWaiting(pane.pid, DIALOG_WAIT_MS); }
+    catch (e) { throw new Error(`${target} ${e.message} — not typing into it`); }
+    if (!s) throw new Error(`${target} ended while a follow-up waited on its dialog`);
+  }
 
   // A session still starting drops what is typed into it: wait for the prompt it was launched with, or,
   // when this process did not launch it, for its transcript to exist (handoff.js).

@@ -263,7 +263,9 @@ after signing is refused like a forged one. `SIGNERS` in that file is every sign
 the Mac, the Pi, `fly-worker`, `fly-desk`, `responder`. Each signer's seed is `DESK_SIGNING_KEY` or
 `~/.config/desk/signing-key`; an insert without one throws rather than writing a row the hosts would drop.
 
-A refused row is claimed, marked `error` with `refused: <why>`, and reported. Turning `ENFORCE` off makes
+A refused row is claimed, marked `error` with `refused: <why>`, and reported. A token is good for an hour
+(`MAX_AGE_MS`), so a genuine command left for a machine that was off longer than that is not run either;
+its payload goes to `desk_dead_letters` (`genuineButStale`). Turning `ENFORCE` off makes
 it only log `would be refused` and run the row: for rolling out a new writer, never as a fix.
 
 ## A voice request runs only if a voice writer signed it
@@ -557,8 +559,7 @@ they confirm it is one contract, in `orchestrator/src/handoff.js`:
   takes keys, and words typed in between are dropped, leaving the composer empty. The transcript existing is
   not the sign on a resume, where it exists beforehand. A session launched with no prompt has no such sign
   and is typed into at once.
-- **On the Mac, a follow-up to a session on a permission prompt is held, not typed** (on the Pi it fails
-  and is dead-lettered: docs/TODO.md). The keys would go to the
+- **A follow-up to a session on a permission prompt is held, not typed.** The keys would go to the
   dialog and the Enter would answer it. The state comes from the session's record (`waiting` in
   `discover.js`); `awaitNotWaiting` wakes on that record changing and the words go in once the dialog is
   gone (Claude Code times its dialogs out at two minutes). Only a dialog still up after 5 minutes fails

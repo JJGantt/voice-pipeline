@@ -90,8 +90,15 @@ export function checkCommand(row, { signers = SIGNERS, now = Date.now() } = {}) 
 export const ENFORCE = true;
 const noted = new Set();
 
-/** True when the consumer must not act on `cmd`. Every drain calls it on every pending row before anything else. */
-export async function refuseUnsigned(cmd, { claim, finish, log = console, enforce = ENFORCE, signers, now } = {}) {
+/** Signed by a machine that may sign, unchanged, and only too old to run: MAX_AGE_MS passed while its machine was off. */
+export function genuineButStale(row, { signers = SIGNERS, now = Date.now() } = {}) {
+  if (checkCommand(row, { signers, now }).refused !== 'token is stale') return false;
+  return !!checkCommand(row, { signers, now: Number(String(row.token).split('.')[5]) }).signer;
+}
+
+/** True when the consumer must not act on `cmd`. Every drain calls it on every pending row before anything else.
+ *  `keep(cmd, why)` saves the words of one that is genuine and only too old to run (a dead letter). */
+export async function refuseUnsigned(cmd, { claim, finish, keep, log = console, enforce = ENFORCE, signers, now } = {}) {
   const v = checkCommand(cmd, { ...(signers ? { signers } : {}), ...(now ? { now } : {}) });
   if (!v.refused) return false;
   if (!enforce) {
@@ -104,7 +111,10 @@ export async function refuseUnsigned(cmd, { claim, finish, log = console, enforc
   }
   if (await claim(cmd.id)) {
     await finish(cmd.id, 'error', `refused: ${v.refused}`);
-    log.error(`[desk] refused ${cmd.id} (${cmd.kind}): ${v.refused}; no session host signed it`);
+    if (genuineButStale(cmd, { ...(signers ? { signers } : {}), ...(now ? { now } : {}) })) {
+      log.error(`[desk] ${cmd.id} (${cmd.kind}) waited past ${Math.round(MAX_AGE_MS / 60e3)} minutes for its machine and was not run`);
+      if (keep) await keep(cmd, `not run: ${v.refused}`);
+    } else log.error(`[desk] refused ${cmd.id} (${cmd.kind}): ${v.refused}; no session host signed it`);
   }
   return true;
 }

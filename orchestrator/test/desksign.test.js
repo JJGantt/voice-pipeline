@@ -104,3 +104,19 @@ test('refuseUnsigned: not enforcing, it logs once per row and lets it through', 
   assert.equal(lines.length, 1);
   assert.match(lines[0], /would be refused: unsigned/);
 });
+
+test('refuseUnsigned: a genuine row that outlived its signature keeps its words; an edited old one does not', async () => {
+  const { refuseUnsigned } = await import('../src/desksign.js');
+  const kept = [], errors = [];
+  const now = Date.now();
+  const deps = { claim: async () => true, finish: async () => {}, keep: async (c, why) => kept.push([c.id, why]),
+    log: { log: () => {}, error: (m) => errors.push(m) }, enforce: true, signers: SIGNERS, now: now + MAX_AGE_MS + 1000 };
+  const old = signedRow(row(), { key: SEED, now });
+  assert.equal(await refuseUnsigned(old, deps), true);
+  assert.deepEqual(kept, [[old.id, 'not run: token is stale']]);
+  assert.match(errors[0], /was not run/);
+  const badSig = { ...old, token: old.token.slice(0, -4) + 'AAAA' };
+  assert.equal(await refuseUnsigned(badSig, deps), true);
+  assert.equal(kept.length, 1);
+  assert.match(errors[1], /^\[desk\] refused/);
+});

@@ -60,3 +60,15 @@ export async function forgetRows(rows, why, { sb, mirrorReset, log = console }) 
     log.log(`[pi-desk] forgot ${r.id} (${why})`);
   }
 }
+
+/** Work queued per key: each key's jobs run in order, and different keys do not wait for each other. */
+export function perSession() {
+  const tails = new Map();
+  return (key, job) => {
+    const next = (tails.get(key) || Promise.resolve()).then(job, job);
+    tails.set(key, next);
+    const drop = () => { if (tails.get(key) === next) tails.delete(key); };
+    next.then(drop, drop);
+    return next;
+  };
+}

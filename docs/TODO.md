@@ -144,21 +144,12 @@ The worker writes that time to `app_settings` (e.g. `wakefree_rearm_at`) wheneve
 
 Both drains run commands one at a time. A launch that clones, or a wake of Fly, holds the commands behind
 it; lateness is judged when the queue is read, so they are no longer sent to Fly as expired, but they
-still wait. Follow-ups already run on a per-session chain outside the loop on the Mac; launches and
-resumes do not, and pi-desk has no such chain.
+still wait. Follow-ups and stops run outside the loop on both hosts; launches and resumes do not.
 
-### A `transferred` write that does not check the row
+### `resume_mirrored` does not check that nobody else holds the conversation
 
-`handResume` (both hosts) and `sendToFly` mark a row `transferred` without the `status=eq.resident`
-condition the transfer handler uses, and `resume_mirrored` does not check whether another machine already
-holds the conversation resident. Two machines handing on the same conversation at once can each ask for a
-resume.
-
-### The idle reaper acts on rows read at the start of its tick
-
-`idle.js` `reapIdle` parks from the row list read when the tick began. A follow-up delivered during the
-tick can land on a session that is parked a moment later; the park keeps the conversation and the words
-are in the transcript, but the turn is cut off.
+`sendToFly` marks its row `transferred` without a condition, and `resume_mirrored` launches without checking
+for another machine's resident row of the same conversation. Fencing closes the older copy afterwards.
 
 ### The Mac's `end_session` and `moveScreen` close before they know the process is gone
 
@@ -169,13 +160,8 @@ live session parked. They still wait fixed times (3 s, 1.5 s) for the process in
 
 - A row whose launch is still in progress can read as `evicted` for one tick (`reconcile` sees no pane
   yet).
-- A follow-up to a session on a permission prompt fails on the Pi; CLAUDE.md § Typing into a running
-  session describes it as held, which is true only of the Mac (`awaitNotWaiting`).
-- On Fly, any request resets the idle clock before its token is checked (`FLY_IDLE_EXIT_S`), so
-  unauthenticated traffic keeps the machine up.
 - Fly never runs `sweepStashedPrompts`, incident logs under the session home are never cleaned, and the
   prompt files `launch.sh` reads stay in the temp folder.
-- `spawn('tmux')` calls have no `error` listener: a missing binary is an unhandled event.
 - `bindWhenUp` asks tmux once a second for up to 90 s after every launch. The process's session record
   appearing is a file event (`fs.watch` on `~/.claude/sessions`).
 
@@ -183,7 +169,6 @@ live session parked. They still wait fixed times (3 s, 1.5 s) for the process in
 
 - `registry.js` scans every 15 s and `repos.js` every 60 s; the idle reaper runs `ps` each tick.
 - `~/Library/Logs/voice-orchestrator.err.log` has no rotation (31 MB).
-- `killTmux` (`tmux.js`) and `discover.js` swallow errors with empty catches.
 
 ### No tests
 

@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { idleSince, hasCommand, parentIsTmux } from '../src/idle.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { idleSince, hasCommand, parentIsTmux, wokeSince } from '../src/idle.js';
 
 test('a resumed row is idle from its own start, not from the inherited last turn', () => {
   const row = { started: '2026-12-09T23:32:55Z', active_at: '2026-12-09T01:57:26Z' };
@@ -50,4 +53,15 @@ test('a session whose parent is the tmux server runs in the background', () => {
   assert.equal(parentIsTmux(ps, 100), true);
   assert.equal(parentIsTmux(ps, 200), false, 'a session in a Terminal window is on screen');
   assert.equal(parentIsTmux(ps, 999), false, 'an unknown process is never judged in the background');
+});
+
+test('a session that started a turn after it was judged idle is not parked', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'idle-')), 't.jsonl');
+  fs.writeFileSync(file, '{}\n');
+  const idle = { busy: false };
+  assert.equal(wokeSince(idle, file, 3), false);
+  assert.equal(wokeSince({ busy: true }, file, 3), true);
+  assert.equal(wokeSince({ busy: false, waiting: 'permission prompt' }, file, 3), true);
+  fs.appendFileSync(file, '{"type":"user"}\n');
+  assert.equal(wokeSince(idle, file, 3), true);
 });

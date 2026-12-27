@@ -31,7 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { makeFinish, forgetRows } from './finish.js';
+import { makeFinish, forgetRows, perSession } from './finish.js';
 // Shared with the Mac orchestrator rather than copied: it only writes ~/.claude.json and has nothing
 // platform-specific in it, and two copies of "which keys make a project entry complete" would drift.
 import { ensureTrusted } from '../orchestrator/src/trust.js';
@@ -401,11 +401,14 @@ async function handResume(row, target, { prompt = null, msg = null, moved = null
   if (target === 'fly' && !FLY) await wakeFly();
   const at = await mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0);
   const now = new Date().toISOString();
-  await sb(`desk_sessions?id=eq.${encodeURIComponent(row.id)}`, {
-    method: 'PATCH', headers: { Prefer: 'return=minimal' },
+  // Conditional: a second hand-over of the same conversation (an evacuation, a transfer) that got there
+  // first already asked for its copy.
+  const won = await sb(`desk_sessions?id=eq.${encodeURIComponent(row.id)}${row.status === 'transferred' ? '' : '&status=neq.transferred'}`, {
+    method: 'PATCH', headers: { Prefer: 'return=representation' },
     body: JSON.stringify({ status: 'transferred', ended: now, working: false,
                            ...(at != null ? { mirror_offset: at, mirror_at: now } : {}) }),
   });
+  if (!won?.length) throw Object.assign(new Error(`${row.id} was already picked up elsewhere, so it is not handed over again`), { taken: true });
   try {
     return await sendCommand('resume_mirrored', mirroredPayload(row, { target, from: MACHINE, prompt, msg, moved, midTurn, attachments }));
   } catch (e) {
@@ -465,6 +468,8 @@ async function onHeavy(name, usage) {
       const id = await handResume(row, target, { prompt: midTurn ? MOVED_MARKER : null, moved: why, midTurn });
       console.log(`[pi-desk] ${name} ${handedVerdict(target, id)}`);
     } catch (e) {
+      // Running elsewhere already: a copy started here would be a second writer of one transcript.
+      if (e.taken) { console.warn(`[pi-desk] ${e.message}`); return; }
       console.error(`[pi-desk] ${name} was closed to move it to ${target} and the handoff failed (${e.message}); resuming it here`);
       await startSession(resumeArgs(row, { prompt: midTurn ? MOVED_MARKER : null }))
         .catch((e2) => console.error(`[pi-desk] resuming ${name} here after the failed move also failed:`, e2.message));
@@ -973,6 +978,7 @@ function launch(dir, name, prompt, resumeId = null, reuse = null, agent = 'claud
   const env = { ...process.env };
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', ...(FLY ? [] : ['CLAUDE_CODE_OAUTH_TOKEN'])]) delete env[k];
   const child = spawn('tmux', args, { detached: true, stdio: 'ignore', env });
+  child.on('error', (e) => console.error(`[pi-desk] ${session} was not launched: ${e.message}`));
   child.unref();
   return session;
 }
@@ -1523,6 +1529,24 @@ function checkHeard(cmd) {
   rt.rejoin();
 }
 
+// The words of a command that outlived its signature while its machine was off (desksign.js).
+const keepStale = (cmd, why) => (cmd.kind === 'interrupt_session' ? null : deadLetter(cmd, why));
+
+/** Run a claimed command and write how it ended. */
+async function execute(cmd) {
+  try {
+    const detail = await runCommand(cmd);
+    await finish(cmd.id, 'done', detail);
+    console.log(`[pi-desk] ${cmd.id} -> ${detail}`);
+  } catch (e) {
+    console.error('[pi-desk] failed:', e.message);
+    await finish(cmd.id, 'error', e.message);
+    // A stop that failed is not work to keep for later: the moment it was for has passed.
+    if (cmd.kind !== 'interrupt_session') await deadLetter(cmd, e.message);
+  }
+}
+const chained = perSession();
+
 let draining = false;
 // A command that lands while a drain is running would not be in the rows that drain already read, and its
 // realtime event would be dropped by the guard below; without this it waits for the backstop poll.
@@ -1543,7 +1567,7 @@ async function drain() {
     const readAt = Date.now();
 
     for (const cmd of rows) {
-      if (await refuseUnsigned(cmd, { claim, finish })) continue;
+      if (await refuseUnsigned(cmd, { claim, finish, keep: keepStale })) continue;
       const target = (cmd.payload || {}).target;
       // Fly takes only what is addressed to it: it is the last resort, chosen by the dispatcher.
       const mine = FLY ? target === 'fly' : (target === 'pi' || (!target && !macAwake));
@@ -1569,16 +1593,12 @@ async function drain() {
       }
       if (!(await claim(cmd.id))) continue;
 
-      try {
-        const detail = await runCommand(cmd);
-        await finish(cmd.id, 'done', detail);
-        console.log(`[pi-desk] ${cmd.id} -> ${detail}`);
-      } catch (e) {
-        console.error('[pi-desk] failed:', e.message);
-        await finish(cmd.id, 'error', e.message);
-        // A stop that failed is not work to keep for later: the moment it was for has passed.
-        if (cmd.kind !== 'interrupt_session') await deadLetter(cmd, e.message);
-      }
+      // Neither is awaited, as on the Mac (commands.js drain): a follow-up can be held for minutes on a
+      // dialog, and a stop that waited behind one would arrive after the moment it was for. Follow-ups are
+      // chained per session, so two to one session keep their order.
+      if (cmd.kind === 'interrupt_session') { execute(cmd); continue; }
+      if (['follow_up', 'rename_session'].includes(cmd.kind)) { chained(String((cmd.payload || {}).session || ''), () => execute(cmd)); continue; }
+      await execute(cmd);
     }
     drainStreak.ok();
   } catch (e) {
@@ -1676,7 +1696,7 @@ async function sweepAbandonedClaims() {
     const rows = await sb(`desk_commands?status=eq.running&claimed_by=eq.${WORKER}&updated=lt.${cutoff}&select=*`);
     for (const cmd of rows || []) {
       // Signed like any row this machine acts on: sending it to Fly signs it afresh with this machine's key.
-      if (await refuseUnsigned(cmd, { claim: async () => true, finish })) continue;
+      if (await refuseUnsigned(cmd, { claim: async () => true, finish, keep: keepStale })) continue;
       // It ran: this process says so, or the session it started carries its id (a restart between the
       // launch and the write). Sent to Fly, the work would happen twice.
       const ran = await ranAlready(cmd);
@@ -1747,10 +1767,11 @@ async function incidentRun(run, prompt) {
 if (FLY) {
   const http = await import('node:http');
   http.createServer((req, res) => {
-    idleSince = Date.now();
+    // Only a wake or an accepted incident counts as use: any other request would keep the machine up.
     if (req.method === 'POST' && req.url === '/incident') {
       const token = process.env.OPS_TOKEN || '';
       if (!token || req.headers.authorization !== `Bearer ${token}`) { res.writeHead(401); return res.end(); }
+      idleSince = Date.now();
       let body = '';
       req.on('data', (c) => { body += c; });
       req.on('end', () => {
@@ -1763,7 +1784,10 @@ if (FLY) {
       });
       return;
     }
-    if (req.url === '/wake') drain().catch((e) => console.error('[pi-desk] drain after wake:', e.message));
+    if (req.url === '/wake') {
+      idleSince = Date.now();
+      drain().catch((e) => console.error('[pi-desk] drain after wake:', e.message));
+    }
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('awake\n');
   }).listen(Number(process.env.PORT || 8080), '0.0.0.0');

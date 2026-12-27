@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeFinish, forgetRows } from '../finish.js';
+import { makeFinish, forgetRows, perSession } from '../finish.js';
 
 const quiet = { log() {}, error() {} };
 const noSleep = async () => {};
@@ -60,4 +60,18 @@ test('a row whose mirror could not be checked is kept for the next sweep', async
   const sb = async (p, init) => { if (init?.method === 'DELETE') { deleted.push(p); return null; } throw new Error('503'); };
   await forgetRows([{ id: 'r', claude_session_id: 'c' }], 'closed', { sb, mirrorReset: async () => {}, log: quiet });
   assert.deepEqual(deleted, []);
+});
+
+test('work for one session keeps its order, a failure included, and holds up no other session', async () => {
+  const run = perSession();
+  const order = [];
+  let release;
+  const held = run('a', () => new Promise((r) => { release = r; }).then(() => { order.push('a1'); throw new Error('no'); }));
+  held.catch(() => {});
+  const second = run('a', async () => { order.push('a2'); });
+  await run('b', async () => { order.push('b1'); });
+  assert.deepEqual(order, ['b1']);
+  release();
+  await second;
+  assert.deepEqual(order, ['b1', 'a1', 'a2']);
 });

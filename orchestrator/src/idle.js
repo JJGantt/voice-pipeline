@@ -25,7 +25,7 @@ import { promisify } from 'node:util';
 import { patchDeskSession } from './supabase.js';
 import { closeTabForTty } from './applescript.js';
 import { codexPrompt } from './codex.js';
-import { backgroundOf, backgroundHolds } from './discover.js';
+import { backgroundOf, backgroundHolds, sessionOf } from './discover.js';
 
 const exec = promisify(execFile);
 
@@ -179,6 +179,15 @@ export function idleSince(row) {
   return t || NaN;
 }
 
+/** Whether a session read as idle has started something since: its live record is no longer idle, or its
+ *  transcript has grown past the size it was judged at. */
+export function wokeSince(session, transcriptPath, bytes) {
+  if (session && (session.busy !== false || session.waiting)) return true;
+  if (!transcriptPath) return false;
+  try { return fs.statSync(transcriptPath).size > bytes; }
+  catch (e) { if (e.code !== 'ENOENT') console.warn('[idle] stat of %s:', transcriptPath, e.message); return false; }
+}
+
 /**
  * One look at a resident row whose process is `proc`. Records a keyboard touch, and parks the
  * session when it is hosted-only and has been idle long enough. Returns true when it parked it.
@@ -218,6 +227,9 @@ export async function reapIdle(row, proc, transcriptBytes) {
     console.warn(`[idle] parking ${row.id} with background work still running after ${Math.round(idleFor / 3600000)}h quiet (hung): ` +
       `${(bg.bg_shells || []).concat(bg.bg_agents || []).join('; ') || 'a Bash tool shell'}`);
   }
+
+  // Everything above was read when the tick began, and a follow-up can have started a turn since.
+  if (row.agent !== 'codex' && wokeSince(sessionOf(proc.pid), row.transcript_path, transcriptBytes)) return false;
 
   await closeTabForTty(row.tty);
   const status = row.claude_session_id ? 'evicted' : 'ended';
