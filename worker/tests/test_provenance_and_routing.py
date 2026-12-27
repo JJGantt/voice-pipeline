@@ -228,6 +228,32 @@ def test_at_the_usage_limit_codex_runs_before_the_api_key(load, codex, credits_r
     assert (len(h.credits.calls) == 1) is credits_runs
 
 
+@pytest.mark.parametrize("tool,reruns", [("mcp__data__add_to_list", False), ("mcp__data__get_lists", True)])
+def test_a_limit_hit_mid_turn_reruns_only_a_turn_that_changed_nothing(load, tool, reruns):
+    h = load(WORKER_ID="fly", ANTHROPIC_API_KEY="console-key")
+    sdk = h.runner(ok=False, tools=((tool, {"text": "x"}),))
+    sdk.limit_hit = True
+    h.install_runners(sdk)
+    calls = _codex(h, ok=True, text="Done.")
+    req = claimed(h, "watch-cmd", False, transcript="add milk")
+    h.w.process_request(h.db, req)
+    assert (len(calls) == 1) is reruns
+    assert h.pg.get("voice_requests", req["id"])["status"] == ("done" if reruns else "error")
+
+
+@pytest.mark.parametrize("tool,attempts", [("mcp__data__add_to_list", 1), ("mcp__data__get_lists", 4)])
+def test_a_passing_failure_is_retried_only_while_nothing_was_changed(load, tool, attempts):
+    h = load(WORKER_ID="fly")
+    sdk = h.runner(ok=False, tools=((tool, {"text": "x"}),))
+    attempt = sdk._attempt
+    sdk._attempt = lambda *a: {**attempt(*a), "raw_error": "API Error: 529 Overloaded"}
+    h.install_runners(sdk)
+    h.setall("codex_ready", lambda: False)
+    h.setall("SUBSCRIPTION_RETRY_S", (0, 0, 0))
+    h.w.process_request(h.db, claimed(h, "watch-cmd", False, transcript="add milk"))
+    assert len(sdk.calls) == attempts
+
+
 def test_without_codex_the_usage_limit_goes_straight_to_the_api_key(load):
     h = load(WORKER_ID="fly", ANTHROPIC_API_KEY="console-key")
     _limit_hit(h)

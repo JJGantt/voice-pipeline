@@ -41,12 +41,13 @@ def transient_failure(err: str) -> bool:
                                 "timeout", "connection", "network", "temporarily"))
 
 
-def run_subscription(run, label: str) -> dict:
+def run_subscription(run, label: str, acted) -> dict:
     """`run()` (a subscription turn), retried through SUBSCRIPTION_RETRY_S while it fails transiently.
-    Returns the last result; the caller surfaces it if it is still a failure."""
+    Returns the last result; the caller surfaces it if it is still a failure. Never retried once `acted()`,
+    a tool that changes something having run: the retry would do it twice."""
     result = run()
     for pause in SUBSCRIPTION_RETRY_S:
-        if result.get("ok") or not transient_failure(result.get("raw_error") or ""):
+        if result.get("ok") or acted() or not transient_failure(result.get("raw_error") or ""):
             break
         log_occurrence(f"{label} failed ({result.get('raw_error')}) — retrying on the subscription in {pause}s")
         push_activity(f"Retrying ({classify_failure(result.get('raw_error') or '')})")

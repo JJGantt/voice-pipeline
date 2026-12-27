@@ -51,13 +51,14 @@ shared `voice` MCP server (`mcp-voice/src/http.js`) does.
 
 Every turn, on every worker (Pi, Mac, and Fly, which holds its own `CLAUDE_CODE_OAUTH_TOKEN`), runs on
 the Claude subscription. A run that fails transiently (overloaded, 5xx, network) is retried on the
-subscription (`run_subscription`, `SUBSCRIPTION_RETRY_S`) and then surfaced as an error, never moved
+subscription (`run_subscription`, `SUBSCRIPTION_RETRY_S`; never once it has called a tool that changes something) and then surfaced as an error, never moved
 onto the key: that turns a passing "529 Overloaded" on an Opus turn into a Console-billed Opus run.
 
 The one exception is a hub turn started by a press or typed (`is_manual`, docs/ROUTING.md § Sessions
 need a press) that the subscription refuses for its
 usage limit (`limit_refused`: the turn's `rate_limit_event` said `rejected`, or the CLI's "You've hit
-your 5-hour limit"). It re-runs on Codex first (`run_codex`, below), on the ChatGPT plan's own
+your 5-hour limit"), unless the turn had already called a tool that changes something: the limit can land
+mid-turn, and running it again would act twice, so it ends as an error. It re-runs on Codex first (`run_codex`, below), on the ChatGPT plan's own
 allowance, and on `SDK_CREDITS`, a second warm client billed to `ANTHROPIC_API_KEY` (which the Max plan's
 monthly Console credits pay for), only when Codex could not answer without having started a tool: not
 logged in, failed before acting, or at its own usage limit (`codex_limit`). A Codex run that started a
@@ -200,7 +201,7 @@ can repeat. A dead letter is not a retry queue; retry is a decision made afterwa
 On the Pi and Fly the usual cause of a late command is a `desk_commands` channel that is SUBSCRIBED but
 delivering nothing: the 5-minute backstop then finds the row only after `COMMAND_TTL_S`. pi-desk records
 every id the channel delivers, and a pending command it owns that was inserted while SUBSCRIBED and never
-delivered is reported as `channel deaf while SUBSCRIBED` and the channel is rejoined (`pi-desk/heard.js`,
+delivered is reported as `channel deaf while SUBSCRIBED` and the channel is rejoined (`orchestrator/src/heard.js`,
 `realtime.js` `rejoin`).
 
 Upstream, `data-layer`'s dispatch path checks the target machine is beating AND signed in before it

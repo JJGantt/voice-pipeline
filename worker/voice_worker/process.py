@@ -268,7 +268,7 @@ def process_request(db: Supabase, req: dict) -> None:
         prompt += fallback_directive(db, rid)
     req["_timing"]["prompt_built"] = now_iso()
     result = _run_turn(prompt, ctx, manual=manual, read_dir=att_tmp if att_paths else None,
-                       on_event=_emit, hold=_hold, fast=(req.get("route") == "fast"))
+                       on_event=_emit, hold=_hold, acted=lambda: bool(req.get("_acted")), fast=(req.get("route") == "fast"))
     req["_timing"].update(result.get("timing") or {})
 
     if att_tmp:
@@ -391,8 +391,9 @@ def _run_fast(run_hub, *, manual: bool) -> "dict | None":
     return None
 
 
-def _run_turn(prompt: str, ctx: str, *, manual: bool, read_dir, on_event, hold, fast: bool = False) -> dict:
-    """Run the turn on the route its provenance allows, and return the runner's result."""
+def _run_turn(prompt: str, ctx: str, *, manual: bool, read_dir, on_event, hold, acted, fast: bool = False) -> dict:
+    """Run the turn on the route its provenance allows, and return the runner's result. `acted()` says whether
+    the turn so far has called a tool that changes something (claim.hold's `_acted`)."""
     # Dispatch — the same on every worker (Pi, Mac, and Fly, which holds its own subscription token). A turn
     # runs on the Claude SUBSCRIPTION unless it asked for the fast route (`_run_fast`, on the key). A run that fails
     # transiently is retried (`run_subscription`), and one that still fails surfaces as an error. `ctx`
@@ -410,12 +411,16 @@ def _run_turn(prompt: str, ctx: str, *, manual: bool, read_dir, on_event, hold, 
         run_hub = lambda sdk: sdk.run(hub_prompt + NUTRITION_DIRECTIVE + TOOLS_DIRECTIVE, on_event=on_event,  # noqa: E731
                                       manual=manual, read_dir=read_dir, hold=hold)
         fast_result = _run_fast(run_hub, manual=manual) if fast else None
-        result = fast_result or run_subscription(lambda: run_hub(SDK), "subscription hub")
+        result = fast_result or run_subscription(lambda: run_hub(SDK), "subscription hub", acted)
         if fast_result:
             pass   # on the key already; neither the credits nor the Codex fallback below applies to it
         elif result.get("ok"):
             SDK_CREDITS.close()   # the subscription answers again; the credits client has no more work
             SDK_FAST.close()      # a standard turn: the fast client is not held warm between uses
+        elif acted():
+            # The limit can land in the middle of a turn, after it logged the meal or sent the message; run
+            # again on another engine, it would do that twice. It ends as an error, which says it had acted.
+            pass
         elif manual and limit_refused(result):
             # Every worker shares the one account, so handing this on would only fail again elsewhere. Codex
             # first (its ChatGPT plan's own allowance), then the API key once Codex cannot answer.
