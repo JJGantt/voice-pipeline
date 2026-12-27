@@ -248,3 +248,21 @@ Known limits that do not block it:
 - `sandbox.sb` lets a session write in every session's checkout and read `~/.ssh`, `~/.local` and
   `~/Library/Application Support`. Everything `check-sandbox.sh` tries answers as written (2026-12-27).
 - pi-desk's retention forgets its parked rows after 14 days, after which `work.sweep` deletes the checkout.
+
+## Failures nothing reports yet
+
+- `mac-listener/listener.py` and `worker/voice_worker/waker.py` do not notice a realtime socket that is dead or
+  has no channel joined; their 5-minute rebuild bounds the gap. petlibro-mcp `collector.py` `socket_dead` is the pattern.
+- `orchestrator/src/commands.js` `deliver`: words that reach the transcript after `DELIVER_CONFIRM_MS` are reported
+  as not delivered, so a resend doubles them.
+- The Mac fails a follow-up to a session that has just moved away, where the Pi passes it on (`pi-desk/moved.js`
+  `forwardMovedFollowUp`).
+- `sessionWatch.js` `pushUntilHeard` puts the session id in the report's first line, so every session counts alone
+  and `reached the hub only on try N` never reaches its watch. Move the id to the second line.
+- Two resident rows for one `claude_session_id` are compared by neither desk.
+- A session held by a peer message (`Held peer message`) shows as waiting with no dialog, and nothing says so.
+- Fly's `/data` free space is checked only at boot.
+- Nothing compares the data-layer copies inside the two Fly images with data-layer's own main.
+- A move that finds no interrupt line to rewrite (`unmarkMoveInterrupt`) says nothing.
+- The Fly voice worker's image does not yet have the report of a failed Claude Code update (36f1752); it ships
+  with the next `fly-worker/deploy.sh`.
