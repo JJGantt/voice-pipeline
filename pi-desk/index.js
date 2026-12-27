@@ -51,7 +51,7 @@ import { forwardMovedFollowUp } from './moved.js';
 import { signedRow, refuseUnsigned } from '../orchestrator/src/desksign.js';
 import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
-import { setupCgroups, limitSession, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
+import { setupCgroups, limitSession, checkCapped, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
 import { growthMb } from './usage.js';
 import { createStealWatch } from './cpusteal.js';
 import { syncSessionWatch, watchTranscript, reportTurnEnd, expectPrompt } from '../orchestrator/src/sessionWatch.js';
@@ -1043,8 +1043,10 @@ async function reportNeverUp(session, agent = 'claude', afterMs = 90_000) {
 
 /** Record which conversation a just-launched session is in, as soon as its claude has written its record. */
 async function bindWhenUp(session, { attempts = 90, delayMs = 1000, agent = 'claude' } = {}) {
+  let checked = FLY;   // Fly has no cap
   for (let i = 0; i < attempts; i++) {
     const me = (await liveSessions()).find((x) => x.name === session);
+    if (me?.pid && !checked) { checked = true; checkCapped(session, me.pid); }
     const s = sessionFor(me?.agent || agent, me?.pid);
     if (s) {
       console.log(`[pi-desk] ${session} -> ${agent} session ${s.claudeId}`);
@@ -1815,7 +1817,11 @@ console.log(`[pi-desk] ${WORKER} watching desk_commands (repos in ${REPO_ROOT}, 
 if (!FLY) {
   const live = await liveSessions();
   await setupCgroups(live);
-  for (const l of live) if (l.alive) watchSession(l.name, onHeavy);
+  for (const l of live) {
+    if (!l.alive) continue;
+    watchSession(l.name, onHeavy);
+    checkCapped(l.name, l.pid);
+  }
 }
 heartbeat();
 setInterval(heartbeat, PRESENCE_MS);

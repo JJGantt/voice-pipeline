@@ -6,7 +6,7 @@
 //     supervisor/     this daemon, run.sh and the tmux server
 //     s/<session>/    one Claude session: claude, its tool servers, every command it runs
 //
-// Three things come from that and nothing else provides them:
+// Four things come from that and nothing else provides them:
 //
 //   - CLEANUP. Closing a session kills everything in its cgroup, so a job it started cannot outlive it.
 //     Before this, a parked session's Python jobs and a `flyctl agent` stayed resident for days.
@@ -17,9 +17,11 @@
 //     ahead of claude itself, so what dies is the command, never the conversation.
 //   - AN EVENT. The kernel rewrites memory.events when a cgroup crosses memory.high, and inotify sees
 //     it, so heavy work is noticed the moment it happens without anything polling memory.
+//   - A PROCESSOR CAP on all sessions together, set on s/ (cpucap.js).
 import fs from 'node:fs';
 import path from 'node:path';
 import { commandMb } from './commands.js';
+import { applyCap, capPercent, uncapped } from './cpucap.js';
 
 // The unit's own cgroup, whichever child this process has already been moved into.
 const self = fs.readFileSync('/proc/self/cgroup', 'utf8').match(/^0::(.*)$/m)?.[1] || '';
@@ -40,6 +42,11 @@ const SESSION_HIGH_MB = Number(process.env.PI_DESK_SESSION_HIGH_MB || 1000);
 export const COMMAND_BUDGET_MB = Number(process.env.PI_DESK_COMMAND_BUDGET_MB || 300);
 const SESSION_MAX_MB = Number(process.env.PI_DESK_SESSION_MAX_MB || 1200);
 const SUPERVISOR_MAX_MB = Number(process.env.PI_DESK_SUPERVISOR_MAX_MB || 400);
+// All sessions together, in percent of one core (the Pi has four). This Pi has no fan, idles at 70 °C and
+// slows itself from 80: four busy processes held 74 °C (peak 77) at 100, reached 79.8 and climbing within a
+// minute at 125, and passed 80 in 47 s at 150, 11 s at 200 and 3 s uncapped. What it costs a session:
+// status-hub docs/SESSIONS.md § Capacity.
+const SESSIONS_CPU_PCT = capPercent(process.env.PI_DESK_SESSIONS_CPU_PCT, 100);
 
 let enabled = false;
 export const cgroupsEnabled = () => enabled;
@@ -95,6 +102,10 @@ export async function setupCgroups(live) {
   } catch (e) {
     console.error(`[cgroups] unavailable (${e.message}) — sessions run without budgets`);
     return;
+  }
+  // On its own, before the memory limits: neither one failing may cost the other.
+  if (applyCap({ unit: UNIT, sessions: SESSIONS, pct: SESSIONS_CPU_PCT, write })) {
+    console.log(`[cpucap] all sessions together are limited to ${SESSIONS_CPU_PCT}% of one core`);
   }
   const ppid = parents();
   const sessions = live.filter((l) => l.alive && l.pid);
@@ -154,6 +165,12 @@ export function limitSession(name) {
     } catch (e) { console.error(`[cgroups] limits for ${name}: ${e.message}`); }
   }
   return cg;
+}
+
+/** Report a running session that is not under the processor cap. `pid` is its agent's process. */
+export function checkCapped(name, pid) {
+  const why = uncapped({ pid, sessions: SESSIONS, pct: SESSIONS_CPU_PCT, read: (f) => fs.readFileSync(f, 'utf8') });
+  if (why) console.error(`[cpucap] ${name} runs without the processor cap: ${why}`);
 }
 
 /**
