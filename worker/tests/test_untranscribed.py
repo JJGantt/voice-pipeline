@@ -47,3 +47,27 @@ def test_refused_take_is_an_error_not_a_claim(load, monkeypatch):
     monkeypatch.setattr(tr.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("ran whisper")))
     tr.transcribe_local({"id": "a", "audio": {"path": "x"}})
     assert len(out["errors"]) == 1 and "503" in out["errors"][0]
+
+
+def heard(load, monkeypatch, on_row, whisper):
+    """Runs one take whose clip Whisper hears as `whisper`; returns the row's final write."""
+    tr, out = setup(load, monkeypatch, (200, {"json": [{"id": "a"}]}))
+    wrote = []
+    req = httpx.Request("PATCH", "http://supabase.test/rest/v1/voice_requests")
+    monkeypatch.setattr(httpx, "patch", lambda *a, **k: (wrote.append(k["json"]), httpx.Response(200, request=req, json=[{}]))[1])
+    monkeypatch.setattr(tr.signing, "refused", lambda *a, **k: False)
+    monkeypatch.setattr(tr.voicesign, "signed", lambda row: dict(row))
+    monkeypatch.setattr(tr.subprocess, "run", lambda *a, **k: type("R", (), {"stdout": whisper})())
+    tr.transcribe_local({"id": "a", "audio": {"path": "a.m4a"}, "transcript": on_row})
+    assert out["errors"] == []
+    return wrote[-1]
+
+
+def test_words_said_before_an_interruption_come_first(load, monkeypatch):
+    assert heard(load, monkeypatch, "add milk", " and eggs\n")["transcript"] == "add milk and eggs"
+    assert heard(load, monkeypatch, "", " and eggs\n")["transcript"] == "and eggs"
+
+
+def test_a_clip_with_no_words_still_runs_what_came_before_it(load, monkeypatch):
+    assert heard(load, monkeypatch, "add milk", " Thank you.\n")["transcript"] == "add milk"
+    assert heard(load, monkeypatch, "", " Thank you.\n")["status"] == "error"

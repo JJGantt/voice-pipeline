@@ -63,7 +63,13 @@ def transcribe_local(rec: dict) -> None:
             out = subprocess.run([WHISPER_CLI, "-m", WHISPER_MODEL, "-f", wav, "-l", "en", "--no-prints", "-nt"],
                                  check=True, timeout=120, capture_output=True, text=True).stdout
         text = " ".join(out.split()).strip()
-        if not text or _NOTHING_SAID.match(text):
+        # A command interrupted while it was spoken has the words said before it on the row already, which the
+        # hub transcribed (status-hub /api/voice-command, `x-voice-prefix`): the clip holds only the rest.
+        said = str(rec.get("transcript") or "").strip()
+        if _NOTHING_SAID.match(text):
+            text = ""
+        text = f"{said} {text}".strip()
+        if not text:
             body = {"status": "error", "error": "nothing heard (local Whisper)", "updated_at": now_iso()}
         else:
             body = {**voicesign.signed({**voicesign.covered(rec), "id": rid, "transcript": text}),
