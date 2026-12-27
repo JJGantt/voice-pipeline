@@ -135,3 +135,135 @@ heard_jared_at + AO_REARM_QUIET_S)`, landing up to 60s later because of the chec
 The worker writes that time to `app_settings` (e.g. `wakefree_rearm_at`) whenever it changes, and
 "held" while a dictation holds the brake (fix 2 above). The hub side is in status-hub's
 `docs/TODO.md`.
+
+---
+
+## Session hosts (orchestrator, pi-desk, fly-desk)
+
+### One slow command holds up every command behind it
+
+Both drains run commands one at a time. A launch that clones, or a wake of Fly, holds the commands behind
+it; lateness is judged when the queue is read, so they are no longer sent to Fly as expired, but they
+still wait. Follow-ups already run on a per-session chain outside the loop on the Mac; launches and
+resumes do not, and pi-desk has no such chain.
+
+### A `transferred` write that does not check the row
+
+`handResume` (both hosts) and `sendToFly` mark a row `transferred` without the `status=eq.resident`
+condition the transfer handler uses, and `resume_mirrored` does not check whether another machine already
+holds the conversation resident. Two machines handing on the same conversation at once can each ask for a
+resume.
+
+### The idle reaper acts on rows read at the start of its tick
+
+`idle.js` `reapIdle` parks from the row list read when the tick began. A follow-up delivered during the
+tick can land on a session that is parked a moment later; the park keeps the conversation and the words
+are in the transcript, but the turn is cut off.
+
+### The Mac's `end_session` and `moveScreen` close before they know the process is gone
+
+`closeTabForTty` now throws when the process list cannot be read, so these fail instead of marking a
+live session parked. They still wait fixed times (3 s, 1.5 s) for the process instead of its exit.
+
+### pi-desk
+
+- A row whose launch is still in progress can read as `evicted` for one tick (`reconcile` sees no pane
+  yet).
+- A follow-up to a session on a permission prompt fails on the Pi; CLAUDE.md § Typing into a running
+  session describes it as held, which is true only of the Mac (`awaitNotWaiting`).
+- On Fly, any request resets the idle clock before its token is checked (`FLY_IDLE_EXIT_S`), so
+  unauthenticated traffic keeps the machine up.
+- Fly never runs `sweepStashedPrompts`, incident logs under the session home are never cleaned, and the
+  prompt files `launch.sh` reads stay in the temp folder.
+- `spawn('tmux')` calls have no `error` listener: a missing binary is an unhandled event.
+- `bindWhenUp` asks tmux once a second for up to 90 s after every launch. The process's session record
+  appearing is a file event (`fs.watch` on `~/.claude/sessions`).
+
+### The Mac orchestrator
+
+- `registry.js` scans every 15 s and `repos.js` every 60 s; the idle reaper runs `ps` each tick.
+- `~/Library/Logs/voice-orchestrator.err.log` has no rotation (31 MB).
+- `killTmux` (`tmux.js`) and `discover.js` swallow errors with empty catches.
+
+### No tests
+
+`commands.js` (every handler, `execute`, `recordDone`, `sweepAbandonedClaims`), `deskSessions.js` (the
+reconcile tick, adoption, fencing, `closeAfterTurn`, `moveAfterTurn`), `idle.js` `reapIdle`,
+`applescript.js`, and all of `pi-desk/index.js` except what `finish.js`, `heard.js`, `husk.js`,
+`macConfirm.js` and `moved.js` hold. The handlers take their database and tmux calls from module imports,
+so testing them means passing those in, as `rented-desk/host.js` does.
+
+## Worker
+
+- The signature on a `voice_requests` row does not cover `capture_start`, `capture_end`, `client_now` or
+  `timing` (`cut_off`, `supersedes`), which decide dedupe and the cut-off directive. A `done` row set back
+  to `pending` within the hour runs again.
+- The worker's previous turn reaches the next turn's context only through the realtime feed
+  (`recent_context`); a turn that starts before that event lands does not see it.
+- An idle cycle makes six or seven reads a minute (pending, stuck-`transcribing`, untranscribed, presence,
+  reclaim, the governor), against the one CLAUDE.md § The slow polls describes.
+- The always-on re-arm check reads `app_settings` every 5 minutes (60 s while the brake holds); that table
+  is in the realtime publication.
+- No tests: `process.py` end to end (the fallback order Codex → credits, `is_manual`), `runners.py`
+  (`run_subscription` retries, `limit_refused`, `_recycle`), `governor.py`, `transcribe.py`, `outbound.py`.
+
+## Where a command's time goes (2026-12-20 to 12-27, 223 commands)
+
+All from the watch (90) and the hub's typed and pressed inputs (133); 222 ran on Fly.
+
+| stage | median | p90 |
+|---|---|---|
+| hub: receive → row queued (transcription 0.28 s of it) | 0.53 s | 1.34 s |
+| row queued → worker starts | 1.00 s | 1.44 s |
+| worker: prompt built and sent | 0.22 s | |
+| first model output | 1.55 s | 3.1 s |
+| model: first output → done | 13.8 s | 32.5 s |
+| end to end | 16.8 s | 36.5 s |
+
+The model stage is a median of 3 model turns at about 4.5 s each, on about 110k tokens of context; one
+turn is 4.4 s, six or more 30.7 s. The watch's upload before the hub has the clip is 2.1 s median, 14 s
+p90.
+
+Waits that could come off the path, none built:
+
+- A pressed command reads `voice_presence` ("is a room mic hearing him") before it is claimed, about 0.1 s,
+  and can be held up to `MAX_HOLD_S` (25 s) while one is. A press is already a complete command.
+- `sweep_stuck_transcribing` reads before the pending read on a wake.
+- `push_activity` is a synchronous POST (2 s timeout) before the model starts and on each tool call.
+- The realtime socket is recycled every 300 s with a 5 s gap, in which pickup falls to the poll.
+- On the ESP path the server opens three TLS clients per command and waits for the second transcriber
+  (`alt = await second`) before the row is queued; a wake-word capture waits `HANGOVER` 3.0 s after speech.
+
+## Server and capture
+
+- The firmware's I2S DMA buffer (4 × 256 samples, 64 ms) is smaller than one 80 ms frame.
+- The server's frame loop is blocked from accept through transcription to the queue write, so audio
+  arriving then is not read.
+- The keep-alive bar differs between the mics (Mac `THRESHOLD − 0.16`, ESP `min(thresh, 0.14)`) and is not
+  in `shared/endpointing.py`.
+- The presence beacon's POST is not checked; the ESP-offline report fires once; the Govee sync runs in the
+  background with nothing watching its exit.
+- The firmware never restarts itself after a long link failure.
+- The Mac listener (disabled) signs wake-word commands `always_on: True`; `wakefree.py` makes one Groq
+  attempt, closes a row unguarded (`wakefree.py:419`), and `wakefree.out.log` has no rotation.
+- No tests: `session.connection` (the whole capture state machine), `transcribe.py`, `voiceid.py`,
+  `led.py`, `esp.py`; `wakefree.py`, the listener, pi-audio and the firmware.
+
+## rented-desk: before `app_settings.rented_desk` leaves `off`
+
+1. Redeploy `fly-worker` and `fly-desk` from current data-layer, as the README says.
+2. Nothing detects a bell channel that is SUBSCRIBED and silent. The backstop runs every 5 minutes and a
+   command is refused as late after `LATE_MS` (120 s), so with a silent channel every command is refused.
+   pi-desk's `heard.js` is the pattern.
+3. A command claimed and then orphaned by a crash of the host is never recovered or answered.
+4. The Claude login there is the account's own, and a session has Bash and WebFetch and can read
+   `~/Library/Keychains`. § The rented Mac in the shared CLAUDE.md rules out a login that opens more than
+   the one job. This needs a decision.
+5. `sandbox.sb` lets a session write across `~/rented-desk/sessions` (every session's checkout) and read
+   `~/.ssh`, `~/.local` and `~/Library/Application Support`; `check-sandbox.sh` has not been run on that Mac.
+6. `~/.config/ops/env` there has not been checked to hold the scoped responder token and not `OPS_TOKEN`.
+7. The beat is skipped during a long drain and during the first `warm()` clone, so the responder can see
+   it as down while it works.
+8. One hand-signed command through `test` mode: open, follow-up, stop, end, and the bundle taken back.
+9. pi-desk's retention forgets its parked rows after 14 days, after which `work.sweep` deletes the
+   checkout.

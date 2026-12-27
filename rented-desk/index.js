@@ -30,7 +30,10 @@ const work = workspace({
 });
 const exec = promisify(execFile);
 async function freePct() {
-  try { return Number((await exec('/usr/bin/memory_pressure', ['-Q'], { timeout: 10e3 })).stdout.match(/free percentage:\s*(\d+)/)?.[1] ?? NaN) || null; }
+  try {
+    const n = Number((await exec('/usr/bin/memory_pressure', ['-Q'], { timeout: 10e3 })).stdout.match(/free percentage:\s*(\d+)/)?.[1] ?? NaN);
+    return Number.isFinite(n) ? n : null;   // 0% free is a reading, and the one that matters most
+  }
   catch (e) { console.error(`[rented-desk] reading free memory: ${e.message}`); return null; }
 }
 const start = starter({ home: HOME, bin: path.join(HOME, '.local/bin/claude'), gitBin: git, note: readNote() });
@@ -46,11 +49,10 @@ const guard = async (what, fn) => {
   }
 };
 
-const heard = new Set();
 let healthy = false, listenedAt = 0;
 const listen = () => {
   listenedAt = Date.now();
-  return guard('listening for commands', () => db.listen((id) => { heard.add(id); guard('taking commands', () => host.drain()); },
+  return guard('listening for commands', () => db.listen(() => { guard('taking commands', () => host.drain()); },
     (ok) => { healthy = ok; if (ok) guard('taking commands', () => host.drain()); }));
 };
 

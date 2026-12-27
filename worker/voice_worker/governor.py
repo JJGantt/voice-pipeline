@@ -42,14 +42,15 @@ def maybe_auto_disable_wakefree() -> None:
             return   # already off — nothing to flip
         # Marker FIRST, then the flip: an auto-off must stay distinguishable from the user turning
         # always-on off by voice — only a MARKED off self-heals after the cooldown below.
+        # A refused marker stops here: the flip without it reads as the user's own off, which never re-arms.
         httpx.post(f"{SUPABASE_URL}/rest/v1/app_settings?on_conflict=key",
                    headers={**headers(), "Prefer": "resolution=merge-duplicates"},
                    json={"key": "wakefree_autooff_at", "value": now_iso(), "updated_at": now_iso()},
-                   timeout=10)
+                   timeout=10).raise_for_status()
         httpx.post(f"{SUPABASE_URL}/rest/v1/app_settings?on_conflict=key",
                    headers={**headers(), "Prefer": "resolution=merge-duplicates"},
                    json={"key": "wakefree_enabled", "value": "0", "updated_at": now_iso()},
-                   timeout=10)
+                   timeout=10).raise_for_status()
         log(f"always-on auto-disabled: last {AO_IGNORE_STREAK_OFF} turns all noise within the hour")
     except Exception as e:  # noqa: BLE001 — the governor must never take a turn down
         report_failure(f"wakefree auto-off check failed: {e}", e)
@@ -90,7 +91,7 @@ def maybe_auto_reenable_wakefree() -> None:
         def _set(k, v):
             httpx.post(f"{SUPABASE_URL}/rest/v1/app_settings?on_conflict=key",
                        headers={**headers(), "Prefer": "resolution=merge-duplicates"},
-                       json={"key": k, "value": v, "updated_at": now_iso()}, timeout=10)
+                       json={"key": k, "value": v, "updated_at": now_iso()}, timeout=10).raise_for_status()
 
         if enabled:
             if marker:

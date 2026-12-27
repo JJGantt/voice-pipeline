@@ -54,7 +54,7 @@ def fetch_attachments(paths: list) -> tuple[str | None, list[str]]:
     for p in paths:
         name = str(p).strip().lstrip("/")
         if not re.fullmatch(r"[\w.\-]+", name):   # flat bucket — reject anything path-like
-            log(f"attachment path rejected: {p!r}")
+            log_error(f"attachment path rejected: {p!r}")
             continue
         try:
             r = httpx.get(f"{SUPABASE_URL}/storage/v1/object/voice-attachments/{name}",

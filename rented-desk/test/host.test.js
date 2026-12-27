@@ -69,6 +69,17 @@ describe('a command', () => {
       assert.equal(w.errors.length, 1);
     });
   }
+  test('one taken in time is not late for having waited behind a slow one in its batch', async () => {
+    const w = world();
+    const mk = () => { const row = { id: randomUUID(), kind: 'open_session', payload: { target: 'rented', name: 'non-local-frame', prompt: 'x' }, created: new Date(w.t).toISOString() };
+      row.token = signCommand(row, { key: seed(7), now: w.t }); return row; };
+    const [a, b] = [mk(), mk()];
+    const slow = w.host.work.prepare;
+    w.host.work.prepare = async (s) => { if (s === a.id) w.t += LATE_MS + 60e3; return slow(s); };
+    w.queue.push(a, b);
+    await w.host.drain();
+    assert.equal(w.finished[b.id].ok, true, w.finished[b.id].detail);
+  });
   test('signed by a key it does not know is refused', async () => {
     const w = world();
     const row = { id: randomUUID(), kind: 'open_session', payload: { target: 'rented', name: 'non-local-frame', prompt: 'x' }, created: new Date().toISOString() };

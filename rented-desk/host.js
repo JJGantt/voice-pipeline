@@ -34,15 +34,19 @@ export class Host {
     this.draining = (async () => {
       do {
         this.again = false;
-        for (const cmd of await this.db.claim()) await this.take(cmd);
+        const batch = await this.db.claim();
+        // Lateness is judged as of the claim: a command that then waits behind a slow one in this batch
+        // (a first fetch of the repo takes minutes) was taken in time.
+        const claimedAt = this.now();
+        for (const cmd of batch) await this.take(cmd, claimedAt);
       } while (this.again);
     })().finally(() => { this.draining = null; });
     return this.draining;
   }
 
-  async take(cmd) {
+  async take(cmd, claimedAt = this.now()) {
     let ok = true, detail;
-    try { detail = await this.run(cmd); } catch (e) {
+    try { detail = await this.run(cmd, claimedAt); } catch (e) {
       ok = false; detail = e.message;
       // A shortage is an ordinary answer: the sender takes the work to the next machine.
       if (e.shortage) this.log.log(`[rented-desk] ${cmd.id} (${cmd.kind}) not taken: ${detail}`);
@@ -53,12 +57,12 @@ export class Host {
     } catch (e) { this.log.error(`[rented-desk] answering ${cmd.id}: ${e.message}`); }
   }
 
-  async run(cmd) {
+  async run(cmd, claimedAt = this.now()) {
     const v = checkCommand(cmd, { ...(this.signers ? { signers: this.signers } : {}), now: this.now() });
     if (v.refused) throw new Error(`refused: ${v.refused}`);
     const p = cmd.payload || {};
     if (p.target !== 'rented') throw new Error('refused: it is for another machine');
-    if (this.now() - Date.parse(cmd.created) > LATE_MS) throw new Error('refused: it waited too long, and its sender has gone elsewhere');
+    if (claimedAt - Date.parse(cmd.created) > LATE_MS) throw new Error('refused: it waited too long, and its sender has gone elsewhere');
     if (cmd.kind === 'open_session') {
       if (p.name !== REPO) throw new Error(`refused: only ${REPO} runs here`);
       if (/^\s*incident/i.test(p.label || '')) throw new Error('refused: incident work does not run here');

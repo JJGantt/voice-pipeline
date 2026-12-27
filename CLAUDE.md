@@ -557,7 +557,8 @@ they confirm it is one contract, in `orchestrator/src/handoff.js`:
   takes keys, and words typed in between are dropped, leaving the composer empty. The transcript existing is
   not the sign on a resume, where it exists beforehand. A session launched with no prompt has no such sign
   and is typed into at once.
-- **A follow-up to a session on a permission prompt is held, not typed.** The keys would go to the
+- **On the Mac, a follow-up to a session on a permission prompt is held, not typed** (on the Pi it fails
+  and is dead-lettered: docs/TODO.md). The keys would go to the
   dialog and the Enter would answer it. The state comes from the session's record (`waiting` in
   `discover.js`); `awaitNotWaiting` wakes on that record changing and the words go in once the dialog is
   gone (Claude Code times its dialogs out at two minutes). Only a dialog still up after 5 minutes fails
