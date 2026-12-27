@@ -431,6 +431,12 @@ async def connection(ws):
                     enqueued = await lifecycle.handle_transcript(text, dur, truncated,
                                                                  started_wall.isoformat(), end_wall.isoformat(),
                                                                  rid=rid, alt=await second, always_on=not by_wake)
+                except asyncio.CancelledError:
+                    # The server is stopping (a deploy) with this command accepted and not yet handed on.
+                    log.error("capture %s (%.1fs) cut off by shutdown before it was enqueued: command lost", rid, dur)
+                    if rid:
+                        await asyncio.shield(lifecycle.close_request_error(rid, "server stopped during transcription"))
+                    raise
                 except Exception as e:
                     log.exception("transcription failed: %s", e)
                     spawn(lifecycle.notify_transcribe_failure())
@@ -445,6 +451,10 @@ async def connection(ws):
                 utterance = bytearray()
                 oww.reset()
 
+    if capturing and (by_wake or jared_seen):
+        # Every capture that starts ends one of its known ways; this one ended with the link.
+        log.error("ESP link dropped %.1fs into a confirmed capture (%s): command lost",
+                  len(utterance) / 2 / SAMPLE_RATE, "wake word" if by_wake else "wake-free")
     if esp.link.ws is ws:
         esp.link.ws = None
         esp.gone()

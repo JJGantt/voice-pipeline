@@ -15,7 +15,10 @@ from . import config
 from .audio import pcm_to_wav
 
 log = logging.getLogger("voice")
-groq = Groq(api_key=os.environ["GROQ_API_KEY"])
+# One 30s attempt per call: the SDK's defaults (60s, two retries of its own) let a single call run about
+# three minutes, past the 90s after which the worker closes a row still 'transcribing' as a dead capture.
+# The retry and the second provider are transcribe()'s own.
+groq = Groq(api_key=os.environ["GROQ_API_KEY"], timeout=30, max_retries=0)
 
 # WHISPER WRITES "Thank you." FOR A CLIP WITH NO SPEECH IN IT: silence, breath, a room. A transcript
 # that is that phrase and nothing else is treated as nothing heard, so it never becomes a command. The

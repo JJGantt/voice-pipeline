@@ -57,6 +57,7 @@ async def open_request(cap_start: str | None = None, cap_end: str | None = None,
                       **({"capture_start": cap_start} if cap_start else {}),
                       **({"capture_end": cap_end} if cap_end else {})},
             )
+            r.raise_for_status()
             rows = r.json()
             return rows[0]["id"] if isinstance(rows, list) and rows else None
     except Exception as e:  # noqa: BLE001
@@ -66,18 +67,29 @@ async def open_request(cap_start: str | None = None, cap_end: str | None = None,
 
 async def close_request_error(rid: str, err: str) -> None:
     """Close a lifecycle row whose capture never became a runnable command (empty/failed STT) — the
-    error status is what turns the working indicators back off."""
+    error status is what turns the working indicators back off. Only while it is still 'transcribing':
+    a row already handed to the workers is theirs, and must not be ended under a running command."""
     if not (db.configured() and rid):
         return
     try:
         async with httpx.AsyncClient(timeout=6) as c:
-            await c.patch(
-                db.url(f"/rest/v1/voice_requests?id=eq.{rid}"), headers=db.headers("return=minimal"),
+            r = await c.patch(
+                db.url(f"/rest/v1/voice_requests?id=eq.{rid}&status=eq.transcribing"),
+                headers=db.headers("return=minimal"),
                 json={"status": "error", "error": err,
                       "updated_at": datetime.now(timezone.utc).isoformat()},
             )
+            r.raise_for_status()
     except Exception as e:  # noqa: BLE001
         log.error("close-request failed: %s", e)
+
+
+async def _handed_off(c: httpx.AsyncClient, rid: str, text: str) -> bool:
+    """Whether row `rid` already carries `text` as its transcript."""
+    r = await c.get(db.url(f"/rest/v1/voice_requests?id=eq.{rid}&select=transcript"), headers=db.headers())
+    r.raise_for_status()
+    rows = r.json()
+    return bool(rows) and rows[0].get("transcript") == text
 
 
 async def handle_transcript(text: str, duration_s: float, truncated: bool,
@@ -109,6 +121,7 @@ async def handle_transcript(text: str, duration_s: float, truncated: bool,
                 # Checked and retried: an unchecked PATCH that failed left the row 'transcribing' with
                 # the transcript in hand, until the worker's sweep closed it as a dead capturer. Guarded
                 # on 'transcribing' so a late write cannot revive a row the sweep already closed.
+                unsure = False   # an earlier attempt failed without saying whether the write landed
                 for pause in (0.5, 1.0, 2.0, None):
                     try:
                         r = await c.patch(
@@ -122,12 +135,18 @@ async def handle_transcript(text: str, duration_s: float, truncated: bool,
                         )
                         r.raise_for_status()
                         if not r.json():
-                            log.warning("lifecycle row %s is no longer transcribing; transcript dropped", rid)
+                            # A write whose answer was lost (a timeout) may have landed: the row is then
+                            # 'pending' or further with this transcript, and that is the handoff made.
+                            if unsure and await _handed_off(c, rid, text):
+                                break
+                            log.error("lifecycle row %s is no longer transcribing; transcript dropped: %r",
+                                      rid, text[:200])
                             return False
                         break
                     except Exception as e:  # noqa: BLE001
                         if pause is None:
                             raise
+                        unsure = True
                         log.warning("enqueue patch failed (%s); retrying in %.1fs", e, pause)
                         await asyncio.sleep(pause)
             else:

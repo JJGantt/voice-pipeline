@@ -53,6 +53,11 @@ def load():
     if state.enc is None:
         state.enc = EncoderClassifier.from_hparams(source="speechbrain/spkrec-ecapa-voxceleb", savedir="/app/.ecapa")
     s = db.get_settings(["voiceprint", "voiceid_threshold", "voiceid_accept_threshold", "wakefree_pause_s"])
+    if not s and state.bank is not None:
+        # A failed read answers {} (db.get_settings reports it). Loading that would drop a working
+        # voiceprint and every wake-free command with it, so what is loaded stays.
+        log.error("voiceprint reload read nothing: keeping the voiceprint and thresholds already loaded")
+        return
     state.bank = np.load(io.BytesIO(base64.b64decode(s["voiceprint"]))) if s.get("voiceprint") else None
     state.thresh = float(s.get("voiceid_threshold") or 0.30)
     state.accept = float(s.get("voiceid_accept_threshold") or ACCEPT_THR_DEFAULT)
