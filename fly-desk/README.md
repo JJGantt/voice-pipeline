@@ -35,7 +35,8 @@ machine stays up until it finishes. It does not appear in the session list, whic
   nobody can answer, so a server added in `entrypoint.sh` needs its line there too.
 - **No cgroup budgets, no hand-offs, no retention sweeps** (the Pi does those for everyone). It is the
   last resort, so it never refuses or holds work: a launch short of memory starts anyway and is reported
-  as an error, and a command that reaches it late runs rather than expiring. It takes `evacuate` like any
+  as an error, and a command that reaches it late runs rather than expiring. With no cgroup to
+  read, admission measures each running session from its process tree (`pi-desk/usage.js`). It takes `evacuate` like any
   consumer (sessions of a machine the ops responder found dead), and sends no `/live` beat.
 - **MCP:** data, gmail, govee-lights (for Claude in `~/.claude.json`, for Codex in `$CODEX_HOME/config.toml`). No iMessage (no tailnet here), no browser.
 - `$HOME` is `/data/home` on the `desk_data` volume, so checkouts, transcripts and `~/.claude.json`

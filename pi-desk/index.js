@@ -50,6 +50,7 @@ import { signedRow, refuseUnsigned } from '../orchestrator/src/desksign.js';
 import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
 import { setupCgroups, limitSession, watchSession, liftBudget, sessionUsage, SESSION_BUDGET_MB, COMMAND_BUDGET_MB } from './cgroups.js';
+import { growthMb } from './usage.js';
 import { syncSessionWatch, watchTranscript, reportTurnEnd, expectPrompt } from '../orchestrator/src/sessionWatch.js';
 import { relayFirstReply } from '../orchestrator/src/relay.js';
 import { markTurnStart } from '../orchestrator/src/turnStart.js';
@@ -187,8 +188,7 @@ function swapUsedPct() {
  * counted here because it does not stay — onHeavy moves it to the Mac.
  */
 function shortfall(residents) {
-  const growth = residents.reduce((t, r) =>
-    t + Math.max(0, SESSION_BUDGET_MB - (sessionUsage(r.name)?.currentMb ?? 0)), 0);
+  const growth = growthMb(residents, SESSION_BUDGET_MB, (name) => sessionUsage(name)?.currentMb);
   const need = SESSION_BUDGET_MB + growth + RESERVE_MB;
   const freeMb = memAvailableMb();
   if (freeMb < need) {
