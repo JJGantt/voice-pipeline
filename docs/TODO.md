@@ -140,6 +140,16 @@ The worker writes that time to `app_settings` (e.g. `wakefree_rearm_at`) wheneve
 
 ## Session hosts (orchestrator, pi-desk, fly-desk)
 
+### A moved session that was waiting on its own background command never wakes
+
+An evacuation gives the carry-on note only to a session whose row reads `working`. One that ended its turn
+waiting for a background command (`bg_shell` or `bg_agents` on its row) is resumed with no words, or parked
+to fit the next arrival, and the command it waited for was on the machine that stopped: nothing wakes it and
+nothing reports it. Seen 2026-12-27: seven of the nine sessions moved off the Mac at 14:55 were in this state.
+Options: resume each with a note that its background command is gone (each costs a turn over its whole
+context, and all but one or two land on Fly), or leave it parked and report it by name. Jared's to choose.
+
+
 ### One slow command holds up every command behind it
 
 Both drains run commands one at a time. A launch that clones, or a wake of Fly, holds the commands behind

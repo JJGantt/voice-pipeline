@@ -25,6 +25,7 @@
 // The staleness check is what makes this a fallback rather than a race: while the Mac is awake and
 // beating, untargeted commands are left alone.
 import { isHusk, alreadyGone } from './husk.js';
+import { makeArrivals, evacuationOrder } from './arriving.js';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
@@ -209,7 +210,7 @@ function shortfall(residents) {
  * each was last active. The tick builds the same list from transcripts; this reads the row the tick
  * and the session watcher keep current, because a launch should not wait on a full reconcile. A
  * session with no row yet is treated as working — it was launched a moment ago, and parking it would
- * kill a request before it answered.
+ * kill a request before it answered. So is one launched with words it has not answered (arriving.js).
  */
 async function residentsNow() {
   // A tmux that cannot be read says nothing about room here, so the launch goes to the next machine.
@@ -217,17 +218,19 @@ async function residentsNow() {
     .filter((l) => l.alive);
   if (!live.length) return [];
   const ids = live.map((l) => encodeURIComponent(l.name)).join(',');
-  const rows = await sb(`desk_sessions?worker=eq.${WORKER}&id=in.(${ids})&select=id,working,active_at`).catch((e) => {
+  const rows = await sb(`desk_sessions?worker=eq.${WORKER}&id=in.(${ids})&select=id,working,active_at,reply_at`).catch((e) => {
     console.warn('[pi-desk] reading resident rows (every session counts as working):', e.message);
     return [];
   });
   const byId = new Map((rows || []).map((r) => [r.id, r]));
   return live.map((l) => {
     const row = byId.get(l.name);
-    return { ...l, working: row ? row.working === true : true,
+    return { ...l, working: row ? row.working === true || arrivals.holdsWords(l.name, row.reply_at) : true,
              lastActivity: (row?.active_at && Date.parse(row.active_at)) || l.created || 0 };
   });
 }
+
+const arrivals = makeArrivals();
 
 // Sessions being closed right now, so the watcher and the tick never both close one.
 const closing = new Set();
@@ -288,6 +291,7 @@ async function moveAfterTurn(name, tail) {
 
 /** Close a session so it can be resumed later, and record that it was parked. */
 async function park(name, extra = {}) {
+  arrivals.parked(name);
   await evict(name);
   await sb(`desk_sessions?id=eq.${encodeURIComponent(name)}`, {
     method: 'PATCH', headers: { Prefer: 'return=minimal' },
@@ -1034,6 +1038,7 @@ async function reportNeverUp(session, agent = 'claude', afterMs = 90_000) {
   await new Promise((r) => setTimeout(r, afterMs));
   const me = (await liveSessions()).find((x) => x.name === session);
   if (me?.alive) return;
+  if (arrivals.wasParked(session)) return;   // closed on purpose, which logged itself
   const row = (await sb(`desk_sessions?id=eq.${encodeURIComponent(session)}&select=status,reply_at,started`))?.[0];
   // Moved on inside the window, or it answered and ended: it did come up. (A husk the tick reaped is
   // parked by then, so a parked row says nothing.)
@@ -1114,6 +1119,7 @@ async function startSession({ name, prompt, resumeId = null, commandId = null, r
   // The Claude model it was started on, else launch.sh's default (Opus); a Codex session has none.
   const onModel = agent === 'claude' ? sessionModel(model) : null;
   const session = launch(dir, name, full, resumeId, reuse, agent, incident, note, onModel, transcriptPath);
+  arrivals.launched(session, !!full);
   // The sender's message id, stamped on the prompt these words become, exactly as a follow-up typed
   // into a running session is (`typeInto`). Without it the device that sent the words never sees its
   // own id come back, and its placeholder stays under the whole turn.
@@ -1392,7 +1398,7 @@ async function run(cmd) {
       + `&or=(touched_at.not.is.null,origin.eq.adopted)&select=claude_session_id`) : [];
     const usedHere = new Set((used || []).map((r) => r.claude_session_id));
     const moved = [], stuck = [], kept = [];
-    for (const row of rows || []) {
+    for (const row of evacuationOrder(rows)) {
       if (staysOnMachine(machine, row, usedHere)) { kept.push(row.id); continue; }
       if (row.agent === 'codex' || !row.claude_session_id) {
         stuck.push(`${row.id} (${row.agent === 'codex' ? 'a Codex session' : 'no conversation'})`);

@@ -224,7 +224,10 @@ it from the mirror, and restarts a session that was mid-turn with `MOVED_DEAD_MA
 resume passes the same admission as a new session (`makeRoom`: park idle sessions, then the memory and
 swap ceiling), and one that still does not fit is handed to the next machine (Fly when the Mac is the one
 evacuated): a whole machine's sessions arriving at once on a Pi already past its swap ceiling locks the
-board until its 15 s hardware watchdog resets it. Codex sessions and
+board until its 15 s hardware watchdog resets it. Idle sessions are taken first and the ones cut off
+mid-turn last, and a session launched with words is never parked for the next arrival until it has replied
+(3 minutes at most, `pi-desk/arriving.js`): its row reads `working: false` until its first turn starts.
+An idle arrival parked for the next one is normal, and is not reported as failing to come up. Codex sessions and
 ones with nothing mirrored cannot move; they are named in the answer and reported as errors. A Mac
 session Jared opened by hand or typed into at the Mac never moves (`route.js` `staysOnMachine`): it is
 work in front of him, and a closed lid or a Wi-Fi drop must not take it away.
