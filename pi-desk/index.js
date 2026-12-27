@@ -38,6 +38,7 @@ import { ensureTrusted } from '../orchestrator/src/trust.js';
 import { readTail, liveSessions, evict, pickEviction, typeInto, interruptPane } from './sessions.js';
 import { turnBoundary, TEXT_MAX } from '../orchestrator/src/transcripts.js';
 // Pictures attached in the hub, fetched to this machine for the session to read — shared with the Mac.
+import { sweepOld } from '../orchestrator/src/sweepFiles.js';
 import { withAttachments, sweepStashedPrompts, noteLaunch } from '../orchestrator/src/handoff.js';
 import { loginExpiresAt } from '../orchestrator/src/login.js';
 // Which conversation a process is in, from Claude Code's own record — shared with the Mac, which
@@ -1888,4 +1889,10 @@ setInterval(sweepAbandonedClaims, 300000);
 if (!FLY) {
   sweepRetention();
   setInterval(sweepRetention, 3600000);   // hourly is far more often than a daily boundary needs
+} else {
+  // What only Fly's own disk holds, swept at each wake.
+  sweepStashedPrompts();
+  sweepOld(process.env.HOME || '/tmp', /^incident-.*\.log$/, 14 * 86400000);
 }
+// The files launch.sh reads a prompt and a note from, read once, seconds after they are written.
+sweepOld(os.tmpdir(), /^pi-desk-.*\.txt$/, 86400000);

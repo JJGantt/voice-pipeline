@@ -23,6 +23,9 @@ import { startRepos } from './repos.js';
 import { startCommands } from './commands.js';
 import { startDeskSessions } from './deskSessions.js';
 import { startLive } from './live.js';
+import { trimLog } from './sweepFiles.js';
+import os from 'node:os';
+import path from 'node:path';
 
 // Errors go to the ops responder (health/responder) through a copy of its reporter. The orchestrator is
 // event-driven, so the event loop is its work loop: a beat from a timer on it stops when the loop is
@@ -33,6 +36,8 @@ setInterval(() => ops.beat(60), 60e3);
 ops.beat(60);
 // The 5s liveness beat the responder reads to move this Mac's sessions when it stops answering (live.js).
 startLive('mac');
+// Its own launchd logs, which nothing else rotates.
+for (const f of ['err', 'out']) trimLog(path.join(os.homedir(), 'Library', 'Logs', `voice-orchestrator.${f}.log`));
 
 // ---- HTTP -----------------------------------------------------------------
 

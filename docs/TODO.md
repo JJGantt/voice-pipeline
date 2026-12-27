@@ -149,7 +149,8 @@ still wait. Follow-ups and stops run outside the loop on both hosts; launches an
 ### `resume_mirrored` does not check that nobody else holds the conversation
 
 `sendToFly` marks its row `transferred` without a condition, and `resume_mirrored` launches without checking
-for another machine's resident row of the same conversation. Fencing closes the older copy afterwards.
+for another machine's resident row of the same conversation. Fencing closes the older copy afterwards. Refusing on a resident row is not the fix: a machine
+that died leaves its rows resident, and moving those is what the command is for.
 
 ### The Mac's `end_session` and `moveScreen` close before they know the process is gone
 
@@ -160,15 +161,12 @@ live session parked. They still wait fixed times (3 s, 1.5 s) for the process in
 
 - A row whose launch is still in progress can read as `evicted` for one tick (`reconcile` sees no pane
   yet).
-- Fly never runs `sweepStashedPrompts`, incident logs under the session home are never cleaned, and the
-  prompt files `launch.sh` reads stay in the temp folder.
 - `bindWhenUp` asks tmux once a second for up to 90 s after every launch. The process's session record
   appearing is a file event (`fs.watch` on `~/.claude/sessions`).
 
 ### The Mac orchestrator
 
 - `registry.js` scans every 15 s and `repos.js` every 60 s; the idle reaper runs `ps` each tick.
-- `~/Library/Logs/voice-orchestrator.err.log` has no rotation (31 MB).
 
 ### No tests
 
@@ -183,14 +181,11 @@ so testing them means passing those in, as `rented-desk/host.js` does.
 - The signature on a `voice_requests` row does not cover `capture_start`, `capture_end`, `client_now` or
   `timing` (`cut_off`, `supersedes`), which decide dedupe and the cut-off directive. A `done` row set back
   to `pending` within the hour runs again.
-- The worker's previous turn reaches the next turn's context only through the realtime feed
-  (`recent_context`); a turn that starts before that event lands does not see it.
 - An idle cycle makes six or seven reads a minute (pending, stuck-`transcribing`, untranscribed, presence,
   reclaim, the governor), against the one CLAUDE.md § The slow polls describes.
 - The always-on re-arm check reads `app_settings` every 5 minutes (60 s while the brake holds); that table
   is in the realtime publication.
-- No tests: `process.py` end to end (the fallback order Codex → credits, `is_manual`), `runners.py`
-  (`limit_refused`, `_recycle`), `governor.py`, `transcribe.py`, `outbound.py`.
+- No tests: `runners.py` `_recycle`, `governor.py`, `transcribe.py`, `outbound.py`.
 
 ## Where a command's time goes (2026-12-20 to 12-27, 223 commands)
 
