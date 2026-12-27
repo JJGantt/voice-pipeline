@@ -261,3 +261,64 @@ def test_a_standby_holds_no_client_until_the_worker_ahead_falls_silent(load):
     h.beat("fly")                      # and back
     idle_check(h)
     assert calls[3:] == ["close"]
+
+
+# ---- a fallback's win is reported ---------------------------------------------------------------------
+
+def reports(h):
+    seen = {"error": [], "occurrence": []}
+    h.setall("log_error", seen["error"].append)
+    h.setall("log_occurrence", seen["occurrence"].append)
+    return seen
+
+
+def test_taking_a_request_past_a_worker_that_is_down_is_an_error(load):
+    for info, age, why in (({}, 200.0, "last beat"), ({"degraded": True}, 1.0, "degraded"),
+                           ({"stalled": True}, 1.0, "stalled")):
+        h = load(WORKER_ID="pi")
+        h.beat("fly", age_s=age, **info)
+        seen = reports(h)
+        row = pending(h, age=0.5)
+        assert h.w.claim_one(h.db)["id"] == row["id"]
+        assert any("as the fallback" in m and "fly" in m and why in m for m in seen["error"]), (info, seen)
+
+
+def test_taking_a_request_past_a_worker_that_never_beat_is_an_error(load):
+    h = load(WORKER_ID="mac")
+    h.beat("mac")
+    seen = reports(h)
+    pending(h, age=0.5)
+    assert h.w.claim_one(h.db) is not None
+    assert any("fly is not answering (no heartbeat)" in m and "pi is not answering" in m for m in seen["error"])
+
+
+def test_taking_a_request_from_a_worker_stopping_on_purpose_is_an_occurrence(load):
+    h = load(WORKER_ID="pi")
+    h.beat("fly", stopping=True)
+    seen = reports(h)
+    pending(h, age=0.5)
+    assert h.w.claim_one(h.db) is not None
+    assert any("as the fallback" in m for m in seen["occurrence"]) and not seen["error"]
+
+
+def test_the_first_worker_and_a_handed_on_request_report_no_takeover(load):
+    h = load(WORKER_ID="fly")
+    seen = reports(h)
+    pending(h, age=0.5)
+    assert h.w.claim_one(h.db) is not None
+    h2 = load(WORKER_ID="pi")
+    h2.beat("fly")
+    seen2 = reports(h2)
+    pending(h2, age=0.5, updated_at=ago(20), failed_on=["fly"])   # fly tried it and handed it on
+    assert h2.w.claim_one(h2.db) is not None
+    assert not any("as the fallback" in m for m in seen["error"] + seen["occurrence"] + seen2["error"] + seen2["occurrence"])
+
+
+def test_a_pressed_capture_wins_over_a_longer_room_mic_capture_of_the_same_words(load):
+    h = load(WORKER_ID="fly")
+    pressed = pending(h, transcript="start a session to fix it", source="watch-cmd", always_on=False,
+                      capture_start=ago(20), capture_end=ago(15))
+    room = pending(h, transcript="hey start a session to fix it please and thanks", source="fly", always_on=True,
+                   capture_start=ago(20.5), capture_end=ago(14))
+    assert h.w.claim_one(h.db)["id"] == pressed["id"]
+    assert h.pg.get("voice_requests", room["id"])["result"] == h.w.SUPERSEDED_RESULT

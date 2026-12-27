@@ -189,3 +189,40 @@ def test_a_worker_that_lost_its_claim_mid_turn_acts_on_nothing_and_writes_nothin
     stored = h.pg.get("voice_requests", r["id"])
     assert stored["status"] == "pending" and not stored.get("acted_at")
 
+
+
+def test_a_presence_read_that_fails_orphans_nothing_and_is_not_cached(load):
+    h = load(WORKER_ID="pi")
+    h.beat("fly")
+    h.beat("pi")
+    r = row(h, status="claimed", claimed_by="fly", claim_epoch="e", claimed_at=ago(200), created_at=ago(200),
+            acted_at=ago(190))
+
+    def fail_presence(method, table, query):
+        if table == "worker_presence":
+            raise RuntimeError("503")
+    h.pg.before.append(fail_presence)
+    h.w.reclaim_stale(h.db)
+    assert h.pg.get("voice_requests", r["id"])["status"] == "claimed"   # fly is alive; the read was not
+    h.pg.before.clear()
+    assert {p["worker"] for p in h.w.presence_rows(h.db)} == {"fly", "pi"}   # read again, not served from a failed one
+    h.w.reclaim_stale(h.db)                                                   # and the sweep runs at once
+    assert h.pg.get("voice_requests", r["id"])["status"] == "claimed"
+
+
+# ---- a row accepted and never transcribed -----------------------------------------------------------
+
+def test_a_row_stuck_transcribing_is_closed_and_reported(load):
+    h = load(WORKER_ID="fly")
+    errors = []
+    h.setall("log_error", errors.append)
+    stuck = row(h, status="transcribing", created_at=ago(100), updated_at=ago(100))
+    fresh = row(h, status="transcribing", created_at=ago(30), updated_at=ago(30))
+    # The Mac's local Whisper took a clip that had already waited as 'untranscribed': timed from the take,
+    # and given the two minutes Whisper may run.
+    local = row(h, status="transcribing", created_at=ago(170), updated_at=ago(100), audio={"path": "x.m4a"})
+    local_dead = row(h, status="transcribing", created_at=ago(400), updated_at=ago(300), audio={"path": "y.m4a"})
+    h.w.sweep_stuck_transcribing(h.db)
+    st = lambda r: h.pg.get("voice_requests", r["id"])["status"]  # noqa: E731
+    assert (st(stuck), st(fresh), st(local), st(local_dead)) == ("error", "transcribing", "transcribing", "error")
+    assert sum("never transcribed" in m for m in errors) == 2

@@ -69,8 +69,14 @@ def transcribe_local(rec: dict) -> None:
             body = {**voicesign.signed({**voicesign.covered(rec), "id": rid, "transcript": text}),
                     "status": "pending", "transcribed_at": now_iso(), "updated_at": now_iso()}
             body.pop("id")
-        httpx.patch(url + "&status=eq.transcribing", json=body,
-                    headers={**hdr, "Content-Type": "application/json"}, timeout=10).raise_for_status()
+        wrote = httpx.patch(url + "&status=eq.transcribing", json=body,
+                            headers={**hdr, "Content-Type": "application/json", "Prefer": "return=representation"},
+                            timeout=10)
+        wrote.raise_for_status()
+        if not wrote.json():
+            log_error(f"local Whisper finished {rid} after {time.monotonic() - t0:.1f}s but the row was no "
+                      f"longer transcribing: transcript dropped: {text[:200]!r}")
+            return
         log(f"local Whisper transcribed {rid} in {time.monotonic() - t0:.1f}s: {text[:80]!r}")
     except Exception as e:  # noqa: BLE001
         log_error(f"local Whisper failed for {rid}: {e}")

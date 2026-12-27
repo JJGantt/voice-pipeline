@@ -138,10 +138,14 @@ def write_mcp_config(codex_sessions: bool = False) -> str:
     # assistant answered "I don't have a nutrition tool" with the tool seconds away.
     for srv in cfg["mcpServers"].values():
         srv["alwaysLoad"] = True
-    fd, path = tempfile.mkstemp(prefix="voice-mcp-", suffix=".json")
+    # One file per variant, rewritten in place: it holds every server's credentials, and a new temp file
+    # per connect was never deleted (on the Pi /tmp is RAM).
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    path = STATE_DIR / f"mcp-config{'-codex' if codex_sessions else ''}.json"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(cfg, f)
-    return path
+    return str(path)
 
 
 # What a turn does once its claim on the request has been taken back by another worker (claim.hold). Read
@@ -432,8 +436,10 @@ class SdkRunner:
         """Drop the warm client and connect a fresh one in the background, before the next turn needs it."""
         try:
             asyncio.run_coroutine_threadsafe(self._teardown(), self._loop).result(timeout=15)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            # The old client is still set, so warm() below connects nothing and the next turn gets it back.
+            log_error(f"sdk recycle: the old client did not close ({e}); dropping it")
+            self._client = None
         threading.Thread(target=self.warm, name="sdk-warm", daemon=True).start()
 
     def _held_attempt(self, transcript, on_event) -> dict:

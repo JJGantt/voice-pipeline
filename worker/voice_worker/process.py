@@ -472,8 +472,10 @@ def _record_outcome(db: Supabase, req: dict, result: dict, prompt: str, *, trans
 
     # A failure here is this machine's, not the command's, until every machine has tried it: hand it on.
     # Nothing has been written to the thread yet, so the worker that takes it writes the whole turn.
-    if (not result.get("ok") and not fallback and not req.get("_acted") and not result.get("_limit")
-            and not limit_refused(result) and hand_off(db, req, result.get("raw_error") or "unknown error")):
+    # A Codex run has no fence to stamp `_acted`, so its own word that it started a tool counts the same.
+    codex_acted = result.get("_engine") == "codex" and result.get("used_tools")
+    if (not result.get("ok") and not fallback and not req.get("_acted") and not codex_acted
+            and not result.get("_limit") and not limit_refused(result) and hand_off(db, req, result.get("raw_error") or "unknown error")):
         return
 
 

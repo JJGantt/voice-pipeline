@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from . import runstate
 from .config import CLAUDE_BIN, HEARTBEAT_FRESH_S, WORKER_ID, WORKER_PRIORITY
 from .db import Supabase, degraded
-from .logs import _parse_ts, alert_failure, log, now_iso
+from .logs import _parse_ts, alert_failure, log, log_error, log_occurrence, now_iso
 from .outbound import push_activity
 
 
@@ -43,7 +43,10 @@ PRESENCE_CACHE_S = 30.0
 def presence_rows(db: Supabase) -> list:
     now = time.monotonic()
     if _presence_cache["rows"] is None or now - _presence_cache["at"] > PRESENCE_CACHE_S:
-        _presence_cache["rows"] = db.get("worker_presence", "select=worker,last_seen,info") or []
+        rows = db.get("worker_presence", "select=worker,last_seen,info") or []
+        if not rows:
+            return []   # a failed read (db.get reports it): never cached, so the next caller reads again
+        _presence_cache["rows"] = rows
         _presence_cache["at"] = now
     return _presence_cache["rows"]
 
@@ -79,6 +82,36 @@ def higher_priority_target(db: Supabase, exclude: "set | frozenset" = frozenset(
     _presence_cache["rows"] = None
     healthy = {r.get("worker") for r in presence_rows(db) if _healthy(r)}
     return next((w for w in above if w in healthy), None)
+
+
+def unhealthy_above(db: Supabase, exclude: "set | frozenset" = frozenset()) -> list:
+    """The workers ranked above this one, not in `exclude`, that are not healthy: (worker, why) pairs. The
+    ones a request is being taken past when no healthy worker above is left to wait for."""
+    if WORKER_ID not in WORKER_PRIORITY:
+        return []
+    rows = {r.get("worker"): r for r in presence_rows(db)}
+    out = []
+    for w in WORKER_PRIORITY[:WORKER_PRIORITY.index(WORKER_ID)]:
+        row = rows.get(w)
+        if w in exclude or (row and _healthy(row)):
+            continue
+        info = (row or {}).get("info") or {}
+        why = next((k for k in ("stopping", "degraded", "stalled") if info.get(k)), None)
+        out.append((w, why or ("no heartbeat" if not row else f"last beat {row.get('last_seen')}")))
+    return out
+
+
+def report_takeover(rid: str, passed_over: list) -> None:
+    """This worker claimed `rid` in place of the workers ahead of it. A worker stopping on purpose (a
+    deploy) is an occurrence; any other reason means the one ahead is down, which is an error."""
+    if not passed_over:
+        return
+    msg = (f"took request {rid} as the fallback: "
+           + ", ".join(f"{w} is not answering ({why})" for w, why in passed_over))
+    if all(why == "stopping" for _, why in passed_over):
+        log_occurrence(msg)
+    else:
+        log_error(msg)
 
 
 def defer_target(db: Supabase, tried: "set | frozenset" = frozenset()) -> str | None:

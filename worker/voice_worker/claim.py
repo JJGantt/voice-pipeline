@@ -9,7 +9,7 @@ from . import runstate, signing
 from .config import BUSY_WAIT_S, DEDUP_TOL_S, DEDUP_WINDOW_S, FAILOVER_S, HEARTBEAT_FRESH_S, LEASE_S, ORPHAN_REPLAY_MAX_S, MAX_HOLD_S, MIC_QUIET_S, RECLAIM_SWEEP_S, STANDBY_CHECK_S, UNTRANSCRIBED_MAX_S, WORKER_ID
 from .db import Supabase, degraded
 from .logs import _parse_ts, alert_failure, log, log_error, now_iso
-from .presence import WORKER_EPOCH, claude_unready, defer_target, other_worker_healthy, presence_rows, replay_safe, should_defer, untried_workers
+from .presence import WORKER_EPOCH, claude_unready, defer_target, other_worker_healthy, presence_rows, replay_safe, report_takeover, should_defer, unhealthy_above, untried_workers
 from .runners import SDK
 
 
@@ -66,15 +66,19 @@ def sweep_stuck_transcribing(db: Supabase) -> None:
     _last_transcribing_sweep = now_mono
     try:
         rows = db.get("voice_requests",
-                      "status=eq.transcribing&select=id,created_at&order=created_at.asc&limit=5")
+                      "status=eq.transcribing&select=id,created_at,updated_at,audio&order=created_at.asc&limit=5")
         now = datetime.now(timezone.utc)
         for r in rows or []:
-            ts = _parse_ts(r.get("created_at") or "")
-            if ts and (now - ts).total_seconds() > 90:
-                db.patch("voice_requests", f"id=eq.{r['id']}&status=eq.transcribing",
-                         {"status": "error", "error": "transcription never completed (capturer died)",
-                          "updated_at": now_iso()})
-                log(f"closed stuck transcribing request {r['id']}")
+            # From when it BECAME 'transcribing': the Mac's local Whisper takes a row that has already
+            # waited as 'untranscribed', and has its own two minutes from there.
+            ts = _parse_ts(r.get("updated_at") or "") or _parse_ts(r.get("created_at") or "")
+            # A row with a stored clip is the Mac's local Whisper at work: fetch 30s, ffmpeg 60s, Whisper 120s.
+            if ts and (now - ts).total_seconds() > (240 if r.get("audio") else 90):
+                if db.patch("voice_requests", f"id=eq.{r['id']}&status=eq.transcribing",
+                            {"status": "error", "error": "transcription never completed (capturer died)",
+                             "updated_at": now_iso()}, extra_headers={"Prefer": "return=representation"}):
+                    log_error(f"closed request {r['id']}: accepted {(now - ts).total_seconds():.0f}s ago and "
+                              "never transcribed (its capturer died or its transcriber hung): command lost")
     except Exception as e:  # noqa: BLE001
         log_error(f"transcribing sweep failed: {e}")
 
@@ -103,6 +107,12 @@ def reclaim_stale(db: Supabase) -> None:
     _last_reclaim_sweep = now_mono
     now = datetime.now(timezone.utc)
     presence = {r.get("worker"): r for r in presence_rows(db)}
+    # A worker that has ever run has a row, so an empty answer is a failed read (reported by db.get).
+    # Judged on it, every other worker reads as dead and a live turn is ended as an orphan: what depends
+    # on another worker's heartbeat is left for the next pass, which comes at once.
+    unreadable = not presence
+    if unreadable:
+        _last_reclaim_sweep = 0.0
     for req in db.get("voice_requests", "status=eq.claimed&order=created_at.asc&limit=20"
                       "&select=id,transcript,claimed_by,claim_epoch,claimed_at,created_at,acted_at,failed_on,lease_until") or []:
         owner = req.get("claimed_by") or ""
@@ -112,6 +122,8 @@ def reclaim_stale(db: Supabase) -> None:
             alive = False
         elif owner == WORKER_ID:
             alive = req.get("claim_epoch") == WORKER_EPOCH
+        elif unreadable:
+            continue
         else:
             p = presence.get(owner) or {}
             ts = _parse_ts(p.get("last_seen", ""))
@@ -162,13 +174,14 @@ def reclaim_stale(db: Supabase) -> None:
                 alert_failure("transcription", "every transcriber failed",
                               f"Request {req['id']}: Groq, OpenAI and the Mac's local Whisper all failed to "
                               f"produce a transcript within {UNTRANSCRIBED_MAX_S:.0f}s; it ended as an error.")
-    for req in db.get("voice_requests", "status=eq.pending&failed_on=neq.{}&select=id,failed_on,created_at") or []:
+    for req in ([] if unreadable else
+                db.get("voice_requests", "status=eq.pending&failed_on=neq.{}&select=id,failed_on,created_at") or []):
         created = _parse_ts(req.get("created_at") or "")
         if created and (now - created).total_seconds() > FAILOVER_S and \
                 not untried_workers(db, set(req.get("failed_on") or [])):
             if db.patch("voice_requests", f"id=eq.{req['id']}&status=eq.pending",
                         {"failed_on": [], "updated_at": now_iso()}, extra_headers={"Prefer": "return=representation"}):
-                log(f"request {req['id']} was stranded (every healthy worker in failed_on) — cleared for a retry")
+                log_error(f"request {req['id']} was stranded (every healthy worker in failed_on) — cleared for a retry")
 
 
 def _mics_hearing(db: Supabase):
@@ -283,6 +296,8 @@ def claim_one(db: Supabase) -> dict | None:
                        {"status": "claimed", "claimed_by": WORKER_ID, "claim_epoch": WORKER_EPOCH,
                         "claimed_at": now_iso(), "assigned_to": WORKER_ID, "updated_at": now_iso(), **_new_lease()},
                        extra_headers={"Prefer": "return=representation"})
+        if got:
+            report_takeover(fb["id"], [] if target else unhealthy_above(db))
         return _accepted(db, got[0]) if got else None
     pending = [r for r in pending if r.get("status") == "pending"]
     # SPOKEN ORDER, not arrival order. A watch that loses the hub holds its clips and sends them together
@@ -333,6 +348,7 @@ def claim_one(db: Supabase) -> dict | None:
         runstate._failover_at = time.monotonic() + left + 0.5   # a clock arrival, not a poll
         return None
     runstate._standby, runstate._failover_at = False, 0.0   # I'm eligible to claim → run the active cadence
+    passed_over = [] if target else unhealthy_above(db, tried)
 
     # HOLD WHILE THE SPEAKER IS STILL TALKING. One utterance reaches the queue as several rows — mics endpoint
     # at different pauses — and acting on the first one to arrive is how half a sentence becomes a
@@ -359,7 +375,10 @@ def claim_one(db: Supabase) -> dict | None:
     # walking between rooms mid-sentence still yields one command. That needs the halves aligned by
     # their recording windows rather than concatenated, and is deliberately not attempted here.)
     group = _same_utterance(pending, pending[0])
-    req = max(group, key=lambda r: len(r.get("transcript") or ""))
+    # Except that a capture he pressed for beats any a room mic made of the same words: the turn runs with
+    # the winner's provenance, and a pressed command run as an overheard one may start no session, send
+    # nothing, and can be dismissed as noise.
+    req = max(group, key=lambda r: (not r.get("always_on"), len(r.get("transcript") or "")))
     if len(group) > 1:
         log(f"one utterance, {len(group)} captures — taking {req.get('source')}'s "
             f"({len(req.get('transcript') or '')} chars) over "
@@ -391,6 +410,7 @@ def claim_one(db: Supabase) -> dict | None:
     # The other captures of the same utterance are retired HERE, before this one runs — not left
     # pending for the next iteration to pick up as a fresh command. Marked, never deleted: a bad
     # grouping should be visible in the queue rather than a command that silently vanished.
+    report_takeover(rid, passed_over)
     for other in group:
         if other is req:
             continue
@@ -448,11 +468,14 @@ def hold(db: Supabase, req: dict, for_s: float = 0.0, tool: str | None = None) -
     if acting:
         body["acted_at"] = now.isoformat()
     got = db.patch("voice_requests", _mine(req["id"]), body, extra_headers={"Prefer": "return=representation"})
+    if got is None:   # the write failed: once more, since refusing the step tells the model it lost the request
+        got = db.patch("voice_requests", _mine(req["id"]), body, extra_headers={"Prefer": "return=representation"})
     if got == []:
         req["_lost"] = True
         log_error(f"request {req['id']}: this worker's claim was taken back mid-turn; it stops acting on it")
         return False
     if not got:
+        log_error(f"request {req['id']}: lease renewal failed twice; this step is refused unconfirmed")
         return False   # unconfirmed (the write failed): fail closed for this step
     req["_lease_until"] = until
     runstate._lease_deadline = time.monotonic() + (until - now).total_seconds()
@@ -478,6 +501,9 @@ def finish(db: Supabase, req: dict, fields: dict, messages: "list | tuple" = ())
     if got is False:
         req["_lost"] = True
         log_error(f"request {req['id']}: claim taken back before its outcome was written; nothing written")
+    else:
+        log_error(f"request {req['id']}: its outcome could not be written (two attempts failed); the row "
+                  "stays claimed until its lease lapses and the reply is lost")
     return False
 
 
