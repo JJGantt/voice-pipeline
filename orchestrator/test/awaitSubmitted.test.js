@@ -60,3 +60,24 @@ test('a text-free enqueue is no receipt for anything but a typed message', async
   fs.appendFileSync(file, queueOp({}));
   assert.equal(await awaitSubmitted(file, from, 'New name', 300), false);
 });
+
+test("the session's own words and a tool's output do not confirm a short follow-up", async () => {
+  const file = tmp();
+  const from = fs.statSync(file).size;
+  fs.appendFileSync(file, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'yes, that works' }] } }) + '\n');
+  fs.appendFileSync(file, JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'yes' }] } }) + '\n');
+  assert.equal(await awaitSubmitted(file, from, 'yes', 300), false);
+});
+
+test('a typed record, a text block and a queued message each confirm it', async () => {
+  for (const rec of [
+    { type: 'user', message: { role: 'user', content: 'yes' } },
+    { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'yes' }] } },
+    { type: 'queue-operation', operation: 'enqueue', content: 'yes' },
+  ]) {
+    const file = tmp();
+    const from = fs.statSync(file).size;
+    fs.appendFileSync(file, JSON.stringify(rec) + '\n');
+    assert.equal(await awaitSubmitted(file, from, 'yes', 300), true, JSON.stringify(rec));
+  }
+});

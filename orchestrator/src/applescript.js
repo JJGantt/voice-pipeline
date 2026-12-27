@@ -137,13 +137,21 @@ export async function enumerateTtys() {
 // The window is closed only when that tab is the last one in it: closing a window with other tabs
 // takes unrelated sessions down with it.
 // The agent's process on a tty: `claude`, or a Codex session's native `codex`.
+// Throws when the process list cannot be read (ps past its timeout on an overloaded Mac): answered as
+// "nothing running", a close would be skipped and its caller would still mark the session closed, or
+// hand its conversation to another machine with the process alive here.
 async function claudePidOnTty(tty) {
+  let stdout;
   try {
-    const { stdout } = await execFileP('ps', ['-t', tty.replace('/dev/', ''), '-o', 'pid=,comm='], { timeout: 10000 });
-    const hit = stdout.split('\n').map((l) => l.trim().split(/\s+/))
-      .find(([, comm]) => comm && ['claude', 'codex'].includes(comm.split('/').pop()));
-    return hit ? Number(hit[0]) : null;
-  } catch { return null; }
+    ({ stdout } = await execFileP('ps', ['-t', tty.replace('/dev/', ''), '-o', 'pid=,comm='], { timeout: 10000 }));
+  } catch (e) {
+    // ps exits 1 with nothing printed when the tty has no processes at all.
+    if (e.code === 1 && !e.killed && !String(e.stdout || '').trim()) return null;
+    throw new Error(`could not list the processes on ${tty}: ${e.message}`);
+  }
+  const hit = stdout.split('\n').map((l) => l.trim().split(/\s+/))
+    .find(([, comm]) => comm && ['claude', 'codex'].includes(comm.split('/').pop()));
+  return hit ? Number(hit[0]) : null;
 }
 
 export async function closeTabForTty(tty) {

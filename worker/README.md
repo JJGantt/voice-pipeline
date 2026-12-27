@@ -207,6 +207,14 @@ to it — no waiting out `FAILOVER_S`. Only when no healthy worker in `WORKER_PR
 the request closed as `error`. Nothing is written to the thread before the handoff, so the worker that
 succeeds writes the whole turn.
 
+The same holds for a turn the Codex fallback ran: once Codex started a tool, the request is never
+handed to another worker.
+
+A worker that claims a request a higher-priority worker should have taken reports it
+(`presence.report_takeover`): an error naming each worker ahead of it that is not answering, an occurrence
+when every one of them is `stopping` (a deploy). A request another worker handed on (`failed_on`) is not a
+takeover.
+
 A turn that called any tool is never handed on: it may already have logged a meal or sent a message,
 and running it again would do that twice. Those still end as `error` where they failed.
 
@@ -229,6 +237,10 @@ heartbeating, since it is the only host with a local Whisper. The Mac's worker t
 event that attaches `audio` (and on each subscribe, for one it missed), runs `whisper-cli` with
 `ggml-small.en`, and turns it `pending`. Any worker closes an `untranscribed` row older than
 `UNTRANSCRIBED_MAX_S` (75s, under the 90s stuck-`transcribing` sweep) as an error and investigates.
+
+A row left `transcribing` is closed as an error and reported as a lost command (`sweep_stuck_transcribing`):
+90s after its last write, or 240s when it holds a clip (a long recording is still being transcribed). The
+time runs from `updated_at`, not from when the row was opened.
 
 ## Orphans: a worker that dies mid-run
 

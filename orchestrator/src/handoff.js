@@ -181,6 +181,19 @@ const queuedWithoutText = (chunk) => chunk.split('\n').some((l) => {
   catch { return false; }   // a line still being written: the next change reads it whole
 });
 
+// Whether a record written after the keys holds the message. Not one the session wrote itself: a short
+// follow-up ("yes", "continue") typed while a turn runs is otherwise confirmed by the model's own next
+// sentence, or a tool's output, while the words still sit unsent in the composer.
+const carries = (chunk, needle) => chunk.split('\n').some((l) => {
+  if (!l.includes(needle)) return false;
+  let d;
+  try { d = JSON.parse(l); } catch { return false; }   // a line still being written: the next change reads it whole
+  if (d.type === 'assistant') return false;
+  const c = d.type === 'user' ? d.message?.content : null;
+  if (Array.isArray(c)) return c.some((b) => b?.type !== 'tool_result' && JSON.stringify(b).includes(needle));
+  return true;
+});
+
 /** `queued`: a text-free enqueue counts as the receipt too. For a message just typed, nothing else. */
 export function awaitSubmitted(transcriptPath, from, expect, timeoutMs = 8000, { queued = false } = {}) {
   const firstLine = String(expect).trim().split(/\r\n|\r|\n/)[0].slice(0, 60);
@@ -194,7 +207,7 @@ export function awaitSubmitted(transcriptPath, from, expect, timeoutMs = 8000, {
         const buf = Buffer.alloc(size - from);
         fs.readSync(fd, buf, 0, buf.length, from);
         const chunk = buf.toString('utf8');
-        return chunk.includes(needle) || (queued && queuedWithoutText(chunk));
+        return carries(chunk, needle) || (queued && queuedWithoutText(chunk));
       } finally { fs.closeSync(fd); }
     } catch (e) {
       if (e.code !== 'ENOENT') console.warn('[handoff] reading %s for the submitted prompt:', transcriptPath, e.message);

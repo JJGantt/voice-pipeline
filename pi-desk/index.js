@@ -31,6 +31,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { makeFinish, forgetRows } from './finish.js';
 // Shared with the Mac orchestrator rather than copied: it only writes ~/.claude.json and has nothing
 // platform-specific in it, and two copies of "which keys make a project entry complete" would drift.
 import { ensureTrusted } from '../orchestrator/src/trust.js';
@@ -57,7 +58,7 @@ import { markTurnStart } from '../orchestrator/src/turnStart.js';
 
 // Shared with the Mac rather than reimplemented: both halves of a transfer must agree byte for
 // byte on what a mirrored transcript is.
-import { mirrorUp, mirrorDown, mirrorReset, mirrorHas } from '../orchestrator/src/mirror.js';
+import { mirrorUp, mirrorDown, mirrorReset, mirrorHas, mirrorOffsetAfterDown } from '../orchestrator/src/mirror.js';
 // Where work goes when this machine cannot take it now, shared with the Mac (route.js).
 import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
          MOVED_DEAD_MARKER, RESTARTED_MARKER, evacuateVerdict, staysOnMachine, movedTo, DESK_WORKER } from '../orchestrator/src/route.js';
@@ -396,7 +397,7 @@ async function handOpen(payload, why) {
  * holds it, and `target` resumes it. Fly is woken before anything is marked, so a machine that will not
  * take it leaves the session where it was. Returns the command id.
  */
-async function handResume(row, target, { prompt = null, msg = null, moved = null, midTurn = false } = {}) {
+async function handResume(row, target, { prompt = null, msg = null, moved = null, midTurn = false, attachments = null } = {}) {
   if (target === 'fly' && !FLY) await wakeFly();
   const at = await mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0);
   const now = new Date().toISOString();
@@ -405,7 +406,15 @@ async function handResume(row, target, { prompt = null, msg = null, moved = null
     body: JSON.stringify({ status: 'transferred', ended: now, working: false,
                            ...(at != null ? { mirror_offset: at, mirror_at: now } : {}) }),
   });
-  return sendCommand('resume_mirrored', mirroredPayload(row, { target, from: MACHINE, prompt, msg, moved, midTurn }));
+  try {
+    return await sendCommand('resume_mirrored', mirroredPayload(row, { target, from: MACHINE, prompt, msg, moved, midTurn, attachments }));
+  } catch (e) {
+    // Nothing was asked to pick it up, so it is left parked and resumable rather than marked as moved.
+    await sb(`desk_sessions?id=eq.${encodeURIComponent(row.id)}&status=eq.transferred`, {
+      method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ status: 'evicted' }),
+    }).catch((e2) => console.error(`[pi-desk] parking ${row.id} after a failed hand-over:`, e2.message));
+    throw e;
+  }
 }
 
 /**
@@ -999,12 +1008,21 @@ async function deadLetter(cmd, reason) {
   } catch (e) { console.error('[pi-desk] dead letter:', e.message); }
 }
 
-const finish = (id, status, detail) =>
-  sb(`desk_commands?id=eq.${encodeURIComponent(id)}`, {
-    method: 'PATCH',
-    headers: { Prefer: 'return=minimal' },
-    body: JSON.stringify({ status, detail: String(detail || '').slice(0, 500), updated: new Date().toISOString() }),
-  }).catch((e) => console.error('[pi-desk] finish:', e.message));
+// Writing a command's end, and telling a command that ran from one that did not (finish.js).
+const { finish, ranAlready } = makeFinish(sb);
+
+/** Report a resumed session whose agent is not running a minute and a half after its launch. Woken by the
+ *  clock once, not by polling: a session that came up needs nothing done. */
+async function reportNeverUp(session, agent = 'claude', afterMs = 90_000) {
+  await new Promise((r) => setTimeout(r, afterMs));
+  const me = (await liveSessions()).find((x) => x.name === session);
+  if (me?.alive) return;
+  const row = (await sb(`desk_sessions?id=eq.${encodeURIComponent(session)}&select=status,reply_at,started`))?.[0];
+  // Moved on inside the window, or it answered and ended: it did come up. (A husk the tick reaped is
+  // parked by then, so a parked row says nothing.)
+  if (row && (row.status === 'transferred' || (row.reply_at && Date.parse(row.reply_at) > Date.now() - afterMs))) return;
+  console.error(`[pi-desk] no ${agent} came up in ${session} after it was resumed — whatever it was sent is lost`);
+}
 
 /** Record which conversation a just-launched session is in, as soon as its claude has written its record. */
 async function bindWhenUp(session, { attempts = 90, delayMs = 1000, agent = 'claude' } = {}) {
@@ -1104,6 +1122,9 @@ async function startSession({ name, prompt, resumeId = null, commandId = null, r
     // Watched from launch, not from the next reconcile pass: the words it was resumed with and every step
     // after them reach the hub as they happen.
     watchTranscript({ id: session, transcript_path: transcriptPath }, ...watchHooks(), { launched: true });
+    // A resume that exits at once (an expired login, a half-updated CLI) is otherwise answered "resumed"
+    // and reaped a tick later with nothing said, the words it carried gone with it.
+    reportNeverUp(session, agent).catch((e) => console.error('[pi-desk] session:', e.message));
     return `tmux ${session} in ${dir} (resumed ${knownClaudeId.slice(0, 8)})${warning ? ' (stale checkout)' : ''} (trust: ${trust})`;
   }
 
@@ -1134,9 +1155,8 @@ async function run(cmd) {
         : null;
       const fwd = forwardMovedFollowUp(cmd.payload || {}, row, resume, randomUUID());
       if (fwd) {
-        if (fwd.payload.target === 'fly' && !FLY) await wakeFly();
-        await sb('desk_commands', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify(fwd) });
-        return handedVerdict(fwd.payload.target, fwd.id, `${target} moved there as ${fwd.payload.session}`);
+        const sent = await sendCommand('follow_up', fwd.payload);   // signed, and confirmed when it is for the Mac
+        return handedVerdict(fwd.payload.target, sent, `${target} moved there as ${fwd.payload.session}`);
       }
     }
     const prompt = await withAttachments((cmd.payload || {}).prompt, cmd.payload);
@@ -1216,7 +1236,10 @@ async function run(cmd) {
     else if (why) {
       if (row.agent === 'codex') throw new Error(`${id} is a Codex conversation, which cannot move, and the Pi has no room: ${why}`);
       const target = await elsewhere();
-      return handedVerdict(target, await handResume(row, target, { prompt, msg: (cmd.payload || {}).msg || cmd.id }), why);
+      return handedVerdict(target, await handResume(row, target, {
+        // His words and the pictures' names, not `prompt`: that names files fetched onto this machine.
+        prompt: (cmd.payload || {}).prompt || null, attachments: (cmd.payload || {}).attachments,
+        msg: (cmd.payload || {}).msg || cmd.id }), why);
     }
     return startSession(resumeArgs(row, { prompt, report, commandId: cmd.id, msg: (cmd.payload || {}).msg || cmd.id }));
   }
@@ -1325,8 +1348,7 @@ async function run(cmd) {
                           // What it is told about the move, in its system prompt (launch.sh), as on the Mac.
                           note: moved ? movedNote({ why: moved, from, to: MACHINE,
                                                     how: self ? 'self' : midTurn ? 'mid_turn' : 'between_turns' }) : null,
-                          // Everything already uploaded stays uploaded: this machine appends from here.
-                          mirrorOffset: fs.statSync(file).size });
+                          mirrorOffset: mirrorOffsetAfterDown(claudeId, file) });
   }
 
   // A machine stopped answering (the ops responder's /live, health/responder): every session it held
@@ -1410,14 +1432,17 @@ async function runCommand(cmd) {
     console.log(`[pi-desk] ${cmd.id} (${cmd.kind}) cannot run here: ${e.message} — handing it on`);
     if (cmd.kind === 'open_session') return handOpen(p, e.message);
     if (cmd.kind === 'resume_mirrored') {
-      const target = await elsewhere(p.agent === 'codex' ? 'codex' : 'claude');
+      // Never back to the machine it came from: in an evacuation that is the one that stopped answering,
+      // and its presence row still reads fresh for a minute and a half.
+      const next = await elsewhere(p.agent === 'codex' ? 'codex' : 'claude');
+      const target = next === p.from ? 'fly' : next;
       return handedVerdict(target, await sendCommand('resume_mirrored', { ...p, target }), e.message);
     }
     if (cmd.kind === 'resume_session') {
       const row = (await sb(`desk_sessions?id=eq.${encodeURIComponent(String(p.session || ''))}&select=*`))?.[0];
       if (!row?.claude_session_id || row.agent === 'codex') throw e;   // a Codex conversation cannot move
       const target = await elsewhere();
-      return handedVerdict(target, await handResume(row, target, { prompt: p.prompt || null, msg: p.msg || cmd.id }), e.message);
+      return handedVerdict(target, await handResume(row, target, { prompt: p.prompt || null, attachments: p.attachments, msg: p.msg || cmd.id }), e.message);
     }
     throw e;
   }
@@ -1430,11 +1455,22 @@ async function runCommand(cmd) {
  * when it cannot move (a Codex session, a kind that does not move) or Fly will not wake. Every case is a
  * console.error: work that reaches Fly this way means the machine it was meant for did not take it.
  */
+/** A session's row, read up to three times: a blip must not read as "no such session", which
+ *  dead-letters a command that could have moved. */
+async function readRow(session, forCmd) {
+  for (let i = 1; ; i += 1) {
+    try { return (await sb(`desk_sessions?id=eq.${encodeURIComponent(session)}&select=*`))?.[0] || null; }
+    catch (e) {
+      if (i >= 3) { console.error(`[pi-desk] reading the row of ${session} to send ${forCmd} to Fly:`, e.message); return null; }
+      await new Promise((r) => setTimeout(r, 1000 * i));
+    }
+  }
+}
+
 async function sendToFly(cmd, why, status) {
   const p = cmd.payload || {};
   const row = ['resume_session', 'follow_up'].includes(cmd.kind)
-    ? (await sb(`desk_sessions?id=eq.${encodeURIComponent(String(p.session || ''))}&select=*`)
-        .catch((e) => { console.error(`[pi-desk] reading the row of ${p.session} to send ${cmd.id} to Fly:`, e.message); return null; }))?.[0]
+    ? (await readRow(String(p.session || ''), cmd.id))
     : null;
   const fly = flyCommandFor(cmd, row, MACHINE);
   if (!fly) {
@@ -1502,6 +1538,9 @@ async function drain() {
     const rows = await sb('desk_commands?status=eq.pending&select=*&order=created.asc');
     if (!rows?.length) { drainStreak.ok(); return; }
     const macAwake = FLY || await macIsAwake();
+    // Lateness is judged as of this read: a command that then waits its turn behind a slow one in this
+    // pass (a clone, a wake of Fly) was seen in time, and is not "expired before this machine saw it".
+    const readAt = Date.now();
 
     for (const cmd of rows) {
       if (await refuseUnsigned(cmd, { claim, finish })) continue;
@@ -1510,14 +1549,14 @@ async function drain() {
       const mine = FLY ? target === 'fly' : (target === 'pi' || (!target && !macAwake));
       if (!mine) continue;
 
-      const ageS = (Date.now() - new Date(cmd.created).getTime()) / 1000;
+      const ageS = (readAt - new Date(cmd.created).getTime()) / 1000;
       checkHeard(cmd);
       // Late. Fly runs whatever reaches it; elsewhere it goes to Fly — except a follow-up for a session
       // running here, which this machine can deliver now.
       // A stop is for the turn running when it was pressed; late, it would stop whatever runs now.
       if (cmd.kind === 'interrupt_session' && ageS > COMMAND_TTL_S) {
         if (await claim(cmd.id)) {
-          console.log(`[pi-desk] ${cmd.id} (interrupt_session) expired unrun after ${Math.round(ageS)}s — dropped`);
+          console.warn(`[pi-desk] ${cmd.id} (interrupt_session) expired unrun after ${Math.round(ageS)}s — dropped`);
           await finish(cmd.id, 'expired', `not run: ${Math.round(ageS)}s old`);
         }
         continue;
@@ -1570,16 +1609,7 @@ const KEEP_COMMAND_DAYS = Number(process.env.KEEP_COMMAND_DAYS || 30); // the qu
 const KEEP_REQUEST_DAYS = Number(process.env.KEEP_REQUEST_DAYS || 7);
 const ago = (days) => new Date(Date.now() - days * 86400000).toISOString();
 
-async function forget(rows, why) {
-  for (const r of rows || []) {
-    if (r.claude_session_id) {
-      try { await mirrorReset(r.claude_session_id); } catch (e) { console.error('[pi-desk] mirror reset:', e.message); }
-    }
-    await sb(`desk_sessions?id=eq.${encodeURIComponent(r.id)}`, { method: 'DELETE', headers: { Prefer: 'return=minimal' } })
-      .catch((e) => console.error('[pi-desk] forget:', e.message));
-    console.log(`[pi-desk] forgot ${r.id} (${why})`);
-  }
-}
+const forget = (rows, why) => forgetRows(rows, why, { sb, mirrorReset });
 
 // The phone recordings behind those requests: the hub keeps each command's clip in the voice-clips bucket
 // so a bad transcription can be listened to. Same lifetime as the request row, so neither outlives the other.
@@ -1645,6 +1675,12 @@ async function sweepAbandonedClaims() {
     const cutoff = new Date(Date.now() - CLAIM_STALE_S * 1000).toISOString();
     const rows = await sb(`desk_commands?status=eq.running&claimed_by=eq.${WORKER}&updated=lt.${cutoff}&select=*`);
     for (const cmd of rows || []) {
+      // Signed like any row this machine acts on: sending it to Fly signs it afresh with this machine's key.
+      if (await refuseUnsigned(cmd, { claim: async () => true, finish })) continue;
+      // It ran: this process says so, or the session it started carries its id (a restart between the
+      // launch and the write). Sent to Fly, the work would happen twice.
+      const ran = await ranAlready(cmd);
+      if (ran != null) { await finish(cmd.id, 'done', ran, { tries: 1 }); continue; }
       await sendToFly(cmd, `abandoned — claimed by ${WORKER} and never finished`, 'error');
     }
     claimSweepStreak.ok();

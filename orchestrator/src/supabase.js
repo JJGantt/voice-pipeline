@@ -137,11 +137,21 @@ export async function upsertDeskSession(row) {
   if (!res.ok) throw new Error(`upsertDeskSession ${res.status}: ${await res.text()}`);
 }
 
+// Throws when it cannot be read: null means there is no such row, and callers act on that (a follow-up
+// is refused as "no such session", a late one for a session open here is sent away to Fly).
 export async function deskSession(id) {
   const res = await fetch(`${base()}/desk_sessions?id=eq.${encodeURIComponent(id)}&select=*`, { headers: headers() });
-  if (!res.ok) return null;
+  if (!res.ok) throw new Error(`deskSession ${res.status}: ${(await res.text()).slice(0, 160)}`);
   const rows = await res.json();
   return rows[0] || null;
+}
+
+/** The session a command started, or null: its row carries the command's id. */
+export async function deskSessionForCommand(commandId) {
+  const res = await fetch(`${base()}/desk_sessions?command_id=eq.${encodeURIComponent(commandId)}&select=id&limit=1`,
+                          { headers: headers() });
+  if (!res.ok) throw new Error(`deskSessionForCommand ${res.status}: ${(await res.text()).slice(0, 160)}`);
+  return (await res.json())[0] || null;
 }
 
 // The label of the session a conversation belongs to (incident.js). Throws when it cannot be read,

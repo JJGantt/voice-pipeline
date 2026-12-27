@@ -180,7 +180,13 @@ What gets handed on: a launch or resume with no room on the Pi; a failure anothe
 by a machine that stopped before finishing it (`CLAIM_STALE_S`). Those last two go to Fly, a resume or a
 follow-up as a `resume_mirrored` of its conversation with the words riding along, and are reported as
 errors: work reaching Fly that way means the machine it was meant for did not take it. A late follow-up
-for a session open on the machine that finds it is simply delivered.
+for a session open on the machine that finds it is simply delivered. Lateness is the command's age when
+the pass that found it read the queue, so one that waits behind a slow command in that pass is not late.
+A command this machine claimed and never finished is sent on only when it did not run: one whose `done`
+could not be written (`ranUnrecorded`), or whose session exists (`desk_sessions.command_id`), is finished
+as done instead, because sent to Fly the work would happen twice. A `done` write is retried, and a command
+that ran is never ended as `error` because that write failed. Pictures move with a handed-on resume by name
+(`payload.attachments`), and the machine that resumes it fetches them.
 
 A move is prepared before anything is closed: Fly is woken first, so a destination that will not answer
 leaves the session running where it is, and a handoff that fails after the close resumes the session
@@ -408,8 +414,18 @@ uploads from one stale offset would overlap. `mirrorDown` drops any overlap it s
 upload re-reads the row first and mirrors only a session still resident on this worker, so a copy left on
 a machine that a session moved away from cannot write over the mirror its new machine appends to.
 
+Parts are named by byte offset in the file of the machine that wrote them, and `localize` changes the
+file's length whenever the two machines' home paths differ in length. So `mirrorDown` records when the
+file it wrote differs from the mirror's bytes, the resumed row starts at `mirror_offset` 0
+(`mirrorOffsetAfterDown`), and the first upload from offset 0 replaces the whole mirror with this
+machine's file (`uploadTail` → `replaceParts` forced). Appending at the old offsets instead leaves a gap
+or an overlap in the middle of the conversation for whichever machine resumes it next.
+
+A swept row takes its conversation's mirror with it only when no other row names that conversation
+(`pi-desk/finish.js` `forgetRows`): a conversation leaves a closed row behind on every move and resume.
+
 A session moved mid-turn is closed with C-c: by the Pi for memory (`pi-desk` `onHeavy`), or by a
-`transfer_session` someone else sends while it is working. Both send `[Moved from <source>]` as the prompt
+`transfer_session` someone else sends while it is working, on the Pi or the Mac. Both send `[Moved from <source>]` as the prompt
 that restarts the turn, plus the moved note (`orchestrator/src/movednote.js`, which names the real source
 and destination; the Pi and Fly put it in the system prompt through `launch.sh`'s eighth argument, the Mac
 through `openFreshTab`); without them the session resumes idle and the task stops. Claude Code records the
@@ -427,7 +443,8 @@ with the marker and the note's "it moved itself" ending. Closing it inside its o
 old machine answer Jared that the move had been cancelled.
 
 The one rewrite that makes a transcript portable is the home directory: `/Users/jaredgantt` on the
-Mac, `/home/jaredgantt` on the Pi. `localize()` does it on the way down. Without it the resumed
+Mac, `/home/jaredgantt` on the Pi, `/data/home` on Fly. `localize()` does it on the way down, on whole
+path segments only. Without it the resumed
 session points at a directory that does not exist.
 
 **ONE WRITER, ALWAYS.** `claude --resume` on a transcript that is live elsewhere does not reattach —
@@ -525,7 +542,9 @@ they confirm it is one contract, in `orchestrator/src/handoff.js`:
   The Mac wraps the text in `ESC[200~ … ESC[201~` itself; the Pi uses `tmux paste-buffer -p -r`. The Pi
   must not go back to `send-keys <text>`: it gives no boundary, and a message that is a key name
   ("Enter", "Up") is sent as that key.
-- **"Sent" is reported only once the transcript has it** (`awaitSubmitted`). Claude Code writes a
+- **"Sent" is reported only once the transcript has it** (`awaitSubmitted`). Only a record the user's
+  words can be in counts: the session's own text and a tool's output are skipped, or a short follow-up
+  ("yes") is confirmed by the next sentence the model writes. Claude Code writes a
   `user` record at once when idle, and a `queue-operation` enqueue carrying the text at once when a turn
   is running (now and then with no text, just after a launch; `queued` accepts that form) — a busy session queues a typed message just as it does one from Remote Control, so there is
   nothing to wait for. Unconfirmed after 8s, the Pi presses Enter once more and waits 8s again; the Mac

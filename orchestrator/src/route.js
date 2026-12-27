@@ -81,13 +81,15 @@ export function sessionModel(v) {
  * movable session (Claude, with a conversation bound) can be resumed this way on any machine, because
  * the conversation is in the mirror.
  */
-export function mirroredPayload(row, { target, from, prompt = null, msg = null, moved = null, midTurn = false } = {}) {
+export function mirroredPayload(row, { target, from, prompt = null, msg = null, moved = null, midTurn = false, attachments = null } = {}) {
   const model = sessionModel(row.model);
   return {
     target, claude_session_id: row.claude_session_id, repo: row.repo, label: row.label || null,
     origin: row.origin || 'dispatched', from,
     ...(model ? { model } : {}),
     ...(prompt ? { prompt } : {}),
+    // Names, not paths: the machine that resumes it fetches the pictures itself (handoff.js withAttachments).
+    ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
     ...(msg ? { msg } : {}),
     ...(moved ? { moved, mid_turn: !!midTurn } : {}),
   };
@@ -107,8 +109,8 @@ export function flyCommandFor(cmd, row, from) {
   if (cmd.kind === 'resume_session' || cmd.kind === 'follow_up') {
     if (!row?.claude_session_id || row.agent === 'codex') return null;
     return { kind: 'resume_mirrored',
-             payload: mirroredPayload(row, { target: 'fly', from, prompt: p.prompt || null,
-                                             msg: p.msg || (p.prompt ? cmd.id : null) }) };
+             payload: mirroredPayload(row, { target: 'fly', from, prompt: p.prompt || null, attachments: p.attachments,
+                                             msg: p.msg || (p.prompt || p.attachments?.length ? cmd.id : null) }) };
   }
   return null;
 }

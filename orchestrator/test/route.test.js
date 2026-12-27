@@ -111,3 +111,13 @@ test('an evacuation of the Mac leaves the sessions Jared used there', () => {
   assert.equal(evacuateVerdict('mac', ['m-1'], [], ['m-2']),
                'evacuated 1 session(s) from mac: m-1; could not move: none; kept, used at the Mac: m-2');
 });
+
+test('pictures ride along by name when a resume or follow-up moves to another machine', () => {
+  const row = { id: 'mac-1', claude_session_id: 'c-1', repo: 'root', label: 'x', origin: 'dispatched' };
+  const p = mirroredPayload(row, { target: 'fly', from: 'pi', prompt: 'look at this', attachments: ['a.jpg'] });
+  assert.deepEqual(p.attachments, ['a.jpg']);
+  assert.equal('attachments' in mirroredPayload(row, { target: 'fly', from: 'pi' }), false);
+  const fu = flyCommandFor({ id: 'c9', kind: 'follow_up', payload: { session: 'mac-1', attachments: ['a.jpg'] } }, row, 'mac');
+  assert.deepEqual(fu.payload.attachments, ['a.jpg']);
+  assert.equal(fu.payload.msg, 'c9');
+});

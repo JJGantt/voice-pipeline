@@ -29,7 +29,7 @@ import { config } from './config.js';
 
 const exec = promisify(execFile);
 import { refuseUnsigned } from './desksign.js';
-import { pendingCommands, claimCommand, finishCommand, upsertDeskSession, deskSession,
+import { pendingCommands, claimCommand, finishCommand, upsertDeskSession, deskSession, deskSessionForCommand,
          patchDeskSession, deadLetterCommand, abandonedClaims, insertCommand, patchDeskSessionIf,
          deskSessionsFor, workerPresence } from './supabase.js';
 import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
@@ -54,7 +54,7 @@ import { tmuxNameForTty } from './tmux.js';
 import { isIncident } from './incident.js';
 import { withAttachments, transcriptSize, awaitSubmitted, noteLaunch, awaitLaunched, DELIVER_CONFIRM_MS } from './handoff.js';
 import { expectPrompt } from './sessionWatch.js';
-import { mirrorUp, mirrorDown, mirrorHas } from './mirror.js';
+import { mirrorUp, mirrorDown, mirrorHas, mirrorOffsetAfterDown } from './mirror.js';
 import { fingerprint, noteRemoteInput } from './idle.js';
 import { streak } from './streak.js';
 
@@ -161,6 +161,22 @@ async function deliver(row, text, { expect = null, cmd = null } = {}) {
 }
 
 /**
+ * The last of a session's transcript, uploaded as it is parked: `{ mirror_offset, mirror_at }` for its row,
+ * or nothing. A parked row is what another machine resumes from when this one is asleep, and the
+ * watcher's upload trails the last write by seconds. A failed upload is reported and does not stop the park.
+ */
+async function lastMirror(row) {
+  if (!row.claude_session_id || !row.transcript_path || row.agent === 'codex') return {};
+  try {
+    const at = await mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0);
+    return at == null ? {} : { mirror_offset: at, mirror_at: new Date().toISOString() };
+  } catch (e) {
+    console.error(`[commands] ${row.id} parked with the end of its transcript not mirrored: ${e.message}`);
+    return {};
+  }
+}
+
+/**
  * Move a running session onto the screen (`show`) or off it. A shown session runs straight in a
  * Terminal window and a hidden one headless in tmux, and a process cannot move between the two, so it
  * is closed and resumed on the other side with its whole conversation, `prompt` riding along. A restart
@@ -175,7 +191,7 @@ async function moveScreen(row, show, cmd, prompt = null) {
     return `in the middle of a turn; it moves ${where} when the turn ends`;
   }
   await closeTabForTty(row.tty);
-  await patchDeskSession(row.id, { status: 'evicted', ended: new Date().toISOString(), working: false });
+  await patchDeskSession(row.id, { status: 'evicted', ended: new Date().toISOString(), working: false, ...(await lastMirror(row)) });
   const p = cmd.payload || {};
   return run({ ...cmd, kind: 'resume_session',
                payload: { session: row.id, show, ...(prompt ? { prompt, msg: p.msg || cmd.id } : {}) } });
@@ -259,7 +275,7 @@ async function run(cmd) {
     if (!row) throw new Error(`no such session: ${id}`);
     if (row.tty) await closeTabForTty(row.tty);
     const status = row.claude_session_id ? 'evicted' : 'ended';
-    await patchDeskSession(id, { status, ended: new Date().toISOString(), working: false });
+    await patchDeskSession(id, { status, ended: new Date().toISOString(), working: false, ...(await lastMirror(row)) });
     return `${status === 'evicted' ? 'parked' : 'closed'} ${id}`;
   }
 
@@ -383,6 +399,8 @@ async function run(cmd) {
     // Marking the row transferred is the claim, conditional on it still being resident: a second
     // transfer of the same row (or one racing an evacuation) finds it already moved and stops here,
     // instead of asking the destination for a second copy of a conversation that is already going.
+    // Read before the close: a session moved while working is told so and restarts its turn there.
+    const midTurn = !(cmd.payload || {}).self && sessionFor(row)?.busy === true;
     const endHandover = beginHandover(row.claude_session_id);
     let won;
     try {
@@ -403,7 +421,9 @@ async function run(cmd) {
         ...((cmd.payload || {}).show ? { show: true } : {}),
         // A session that moved ITSELF is sent here only after its turn ended (move_after_turn), so
         // nothing was cut off; its next turn starts there, with the note saying it moved itself.
-        ...((cmd.payload || {}).self ? { prompt: movedMarker('mac'), moved: 'it moved itself there with transfer_session', self: true } : {}),
+        ...((cmd.payload || {}).self ? { prompt: movedMarker('mac'), moved: 'it moved itself there with transfer_session', self: true }
+          : midTurn ? { prompt: movedMarker('mac'), moved: `it was transferred to ${{ pi: 'the Pi', fly: 'Fly', mac: 'the Mac' }[to]} while working`, mid_turn: true }
+          : {}),
       });
     } catch (e) {
       // Nothing was asked to pick it up, so it is left parked and resumable rather than marked as moved.
@@ -450,8 +470,7 @@ async function run(cmd) {
         origin: (cmd.payload || {}).origin || 'dispatched', command_id: cmd.id, tty: tty || null,
         label: (cmd.payload || {}).label || null,
         claude_session_id: claudeId, transcript_path: file,
-        // Everything already uploaded stays uploaded: this machine carries on appending from here.
-        mirror_offset: fs.statSync(file).size,
+        mirror_offset: mirrorOffsetAfterDown(claudeId, file),
         remote_inputs: prompt ? [fingerprint(prompt)] : [],
         active_at: new Date().toISOString(),
       });
@@ -596,13 +615,13 @@ async function elsewhere(agent = 'claude') {
  * Resume one of this Mac's parked sessions on `target` from the mirror: flushed, marked transferred so
  * only one machine holds it, then asked for there. Fly is woken before anything is marked.
  */
-async function handResume(row, target, { prompt = null, msg = null } = {}) {
+async function handResume(row, target, { prompt = null, msg = null, attachments = null } = {}) {
   if (target === 'fly') await wakeFly();
   const at = row.transcript_path ? await mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0) : null;
   const now = new Date().toISOString();
   await patchDeskSession(row.id, { status: 'transferred', ended: now, working: false,
                                    ...(at != null ? { mirror_offset: at, mirror_at: now } : {}) });
-  return insertCommand('resume_mirrored', mirroredPayload(row, { target, from: 'mac', prompt, msg }));
+  return insertCommand('resume_mirrored', mirroredPayload(row, { target, from: 'mac', prompt, msg, attachments }));
 }
 
 /** Hand a command this Mac cannot run (a Reroute) to the next machine. Returns the verdict. */
@@ -623,7 +642,7 @@ async function reroute(cmd, why) {
     const row = await deskSession(String(p.session || '').trim());
     if (!row?.claude_session_id || row.agent === 'codex') throw new Error(why);   // a Codex conversation cannot move
     const target = await elsewhere();
-    return handedVerdict(target, await handResume(row, target, { prompt: p.prompt || null, msg: p.msg || cmd.id }), why);
+    return handedVerdict(target, await handResume(row, target, { prompt: p.prompt || null, attachments: p.attachments, msg: p.msg || cmd.id }), why);
   }
   throw new Error(why);
 }
@@ -664,19 +683,41 @@ async function sendToFly(cmd, why, status) {
   }
 }
 
+// Commands that ran here and whose 'done' could not be written: id -> detail. Their rows still read
+// 'running', which the abandoned-claim sweep would otherwise take for work that never happened.
+const ranUnrecorded = new Map();
+
+/** Write a finished command's 'done', trying again on a failed write. A command that RAN is never
+ *  ended as an error for want of this write: the sender reads an error as a refusal and starts the work
+ *  a second time. */
+async function recordDone(cmd, detail, { tries = 3, pauseMs = 1500 } = {}) {
+  for (let i = 1; ; i += 1) {
+    try { await finishCommand(cmd.id, 'done', detail); ranUnrecorded.delete(cmd.id); return true; }
+    catch (e) {
+      if (i >= tries) {
+        ranUnrecorded.set(cmd.id, detail);
+        console.error(`[commands] ${cmd.id} (${cmd.kind}) ran, but its result could not be written (${e.message}); the sweep writes it`);
+        return false;
+      }
+      await new Promise((r) => setTimeout(r, pauseMs * i));
+    }
+  }
+}
+
 async function execute(cmd) {
+  let detail;
   try {
-    let detail;
     try { detail = await run(cmd); }
     catch (e) { if (!(e instanceof Reroute)) throw e; detail = await reroute(cmd, e.message); }
-    await finishCommand(cmd.id, 'done', detail);
   } catch (e) {
     console.error('[commands] failed:', e.message);
     await finishCommand(cmd.id, 'error', e.message).catch((err) => console.error('[commands] finish:', err.message));
     // A stop that failed is not work to keep for later: the moment it was for has passed.
     if (cmd.kind === 'interrupt_session') return;
     await deadLetterCommand(cmd, e.message).catch((err) => console.error('[commands] dead letter:', err.message));
+    return;
   }
+  await recordDone(cmd, detail);
 }
 
 /** A follow-up for a session open on this Mac: late or not, it can be delivered now. */
@@ -711,7 +752,17 @@ async function drain() {
         continue;
       }
       // Nor one for the rented Mac, whose own host refuses it late (rented-desk/host.js).
-      if (ageS > config.COMMAND_TTL_S && target0 !== 'fly' && target0 !== 'rented' && !(await deliverableHere(cmd))) {
+      let here = false;
+      if (ageS > config.COMMAND_TTL_S && target0 !== 'fly' && target0 !== 'rented') {
+        // Unreadable is not "no such session": the command stays pending and is looked at again shortly.
+        try { here = await deliverableHere(cmd); }
+        catch (e) {
+          console.warn(`[commands] ${cmd.id} (${cmd.kind}) is late and its session could not be read (${e.message}); trying again`);
+          setTimeout(drain, 5000);
+          continue;
+        }
+      }
+      if (ageS > config.COMMAND_TTL_S && target0 !== 'fly' && target0 !== 'rented' && !here) {
         if (await claimCommand(cmd.id)) {
           await sendToFly(cmd, `expired unrun — queued ${Math.round(ageS)}s before this machine saw it`, 'expired');
         }
@@ -765,6 +816,13 @@ async function sweepAbandonedClaims() {
   try {
     const cutoff = new Date(Date.now() - CLAIM_STALE_S * 1000).toISOString();
     for (const cmd of await abandonedClaims('desk', cutoff)) {
+      // Signed like any row this machine acts on: sending it to Fly signs it afresh with this Mac's key.
+      if (await refuseUnsigned(cmd, { claim: async () => true, finish: finishCommand })) continue;
+      // It ran: this process says so, or the session it started carries its id (a restart between the
+      // launch and the write). Sent to Fly, the work would happen twice.
+      const ran = ranUnrecorded.has(cmd.id) ? ranUnrecorded.get(cmd.id)
+        : (await deskSessionForCommand(cmd.id)) ? 'ran; its result was not recorded at the time' : null;
+      if (ran != null) { await recordDone(cmd, ran, { tries: 1 }); continue; }
       await sendToFly(cmd, 'abandoned — claimed by desk and never finished', 'error');
     }
     sweepStreak.ok();
