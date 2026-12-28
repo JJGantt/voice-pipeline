@@ -159,9 +159,6 @@ still wait. Follow-ups and stops run outside the loop on both hosts; launches an
 
 ### pi-desk
 
-- `resume_mirrored` on the Pi and Fly launches without looking for a copy already running there or left resident
-  elsewhere, as the Mac's does (`commands.js`); fencing closes the older copy afterwards. Refusing on a resident
-  row is not the fix: a machine that died leaves its rows resident, and moving those is what the command is for.
 - A row whose launch is still in progress can read as `evicted` for one tick (`reconcile` sees no pane
   yet).
 - `bindWhenUp` asks tmux once a second for up to 90 s after every launch. The process's session record

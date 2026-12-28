@@ -50,6 +50,7 @@ import { codexSessionOf, codexReady } from '../orchestrator/src/codex.js';
 import { sweepScratch } from './scratch.js';
 import { forwardMovedFollowUp } from './moved.js';
 import { sendToFly as moveToFly } from '../orchestrator/src/tofly.js';
+import { takeCopies } from '../orchestrator/src/copies.js';
 import { signedRow, refuseUnsigned } from '../orchestrator/src/desksign.js';
 import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
@@ -1362,6 +1363,17 @@ async function run(cmd) {
     const name = safeName((cmd.payload || {}).repo);
     if (!claudeId) throw new Error('no session id to resume');
     if (!name) throw new Error(`unusable project name: ${JSON.stringify((cmd.payload || {}).repo)}`);
+    // One process per conversation: a copy running here takes the words, as in resume_session.
+    const copies = await residentCopies(claudeId);
+    const mine = copies.filter((r) => r.worker === WORKER);
+    const live = mine.length ? (await liveSessions().catch((e) => { throw new Reroute(`cannot read tmux here: ${e.message}`); })).filter((l) => l.alive).map((l) => l.name) : [];
+    const running = mine.find((r) => live.includes(r.id));
+    if (running) {
+      const words = await withAttachments((cmd.payload || {}).prompt, cmd.payload) || null;
+      const said = words
+        ? ` — ${await arrivals.typed(running.id, () => typeInto(running.id, words, { cmd: (cmd.payload || {}).msg || cmd.id }))}` : '';
+      return `${claudeId.slice(0, 8)} is already running here as ${running.id}${said}`;
+    }
     // Admission, as for a new session: idle sessions are parked to fit it, and a resume that still does
     // not fit is handed to the next machine (runCommand). Evacuation needs it most: a machine has just
     // died, its sessions arrive here at once, and the Pi may already be over its swap ceiling. Resuming
@@ -1387,6 +1399,7 @@ async function run(cmd) {
     // Named from the command, so a follow-up sent to the machine it left can be forwarded to it before
     // it exists (moved.js).
     const session = `hub-${name}-${cmd.id.slice(0, 8)}`;
+    const giveBack = await takeCopies(copies.filter((r) => r.worker !== WORKER), { patchIf: patchRowIf, tag: 'pi-desk' });
     const detail = await startSession({ name, resumeId: claudeId, commandId: cmd.id, prompt,
                           msg: prompt ? msg : null,
                           reuse: session,
@@ -1397,7 +1410,13 @@ async function run(cmd) {
                           // What it is told about the move, in its system prompt (launch.sh), as on the Mac.
                           note: moved ? movedNote({ why: moved, from, to: MACHINE,
                                                     how: self ? 'self' : midTurn ? 'mid_turn' : 'between_turns' }) : null,
-                          mirrorOffset: mirrorOffsetAfterDown(claudeId, file) });
+                          mirrorOffset: mirrorOffsetAfterDown(claudeId, file) })
+      .catch(async (e) => {
+        // Given back only when nothing was launched: with a process here the conversation is this machine's.
+        const up = await liveSessions().then((l) => l.some((s) => s.name === session && s.alive), () => true);
+        if (!up) await giveBack();
+        throw e;
+      });
     confirmCarried({ sb, carried, session, file, size, source: from, label: 'pi-desk' })
       .catch((e) => console.error('[pi-desk] confirming recovered messages:', e.message));
     return detail;
@@ -1503,13 +1522,6 @@ async function runCommand(cmd) {
   }
 }
 
-/**
- * A command this machine claimed and cannot run in time — it expired before this machine saw it, or
- * this machine claimed it and stopped before finishing. It goes to Fly (route.js flyCommandFor): a
- * resume or a follow-up moves its conversation there from the mirror, words included. Dead-lettered only
- * when it cannot move (a Codex session, a kind that does not move) or Fly will not wake. Every case is a
- * console.error: work that reaches Fly this way means the machine it was meant for did not take it.
- */
 /** A session's row, read up to three times: a blip must not read as "no such session", which
  *  dead-letters a command that could have moved. */
 async function readRow(session, forCmd) {
@@ -1522,13 +1534,25 @@ async function readRow(session, forCmd) {
   }
 }
 
+/** Every resident row of a conversation, on any machine. */
+const residentCopies = async (claudeId) => (await sb(`desk_sessions?status=eq.resident&claude_session_id=eq.${encodeURIComponent(claudeId)}&select=id,worker,claude_session_id`)) || [];
+
+/** Patch a session's row only while it still reads `was`. Returns the rows changed. */
+const patchRowIf = (id, was, patch) => sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.${was}`, {
+  method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch),
+});
+
+/**
+ * A command this machine claimed and cannot run in time — it expired before this machine saw it, or
+ * this machine claimed it and stopped before finishing. It goes to Fly (tofly.js): a
+ * resume or a follow-up moves its conversation there from the mirror, words included. Dead-lettered only
+ * when it cannot move (a Codex session, a kind that does not move) or Fly will not wake. Every case is a
+ * console.error: work that reaches Fly this way means the machine it was meant for did not take it.
+ */
 const sendToFly = (cmd, why, status) => moveToFly(cmd, why, status, {
   from: MACHINE, worker: WORKER, tag: 'pi-desk',
   readRow: (session) => readRow(session, cmd.id),
-  residents: (claudeId) => sb(`desk_sessions?status=eq.resident&claude_session_id=eq.${encodeURIComponent(claudeId)}&select=id,worker,claude_session_id`),
-  patchIf: (id, was, patch) => sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.${was}`, {
-    method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch),
-  }),
+  residents: residentCopies, patchIf: patchRowIf,
   presence: async (worker) => (await sb(`worker_presence?worker=eq.${worker}&select=last_seen,info`))?.[0] || null,
   mirrorUp: (row) => mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0),
   wakeFly, insert: sendCommand, recordDone: (c, detail) => finish(c.id, 'done', detail), finish, deadLetter,

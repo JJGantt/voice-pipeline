@@ -59,6 +59,7 @@ import { mirrorUp, mirrorDown, mirrorHas, mirrorOffsetAfterDown } from './mirror
 import { fingerprint, noteRemoteInput } from './idle.js';
 import { streak } from './streak.js';
 import { sendToFly as moveToFly } from './tofly.js';
+import { takeCopies } from './copies.js';
 
 // Everything outside this file's rules (the database, tmux and Terminal, the mirror, git), so the tests run
 // the rules with none of it (test/commands.test.js, through `withIo`).
@@ -493,18 +494,10 @@ async function run(cmd) {
     if (prompt && (carried.length || !moved)) expectPrompt(sessionId, prompt, msg);
     noteLaunch(sessionId, prompt, file);
     beginLaunch();   // until the row exists — see open_session below
-    const taken = [];
-    let opened = false;
+    let opened = false, giveBack = async () => {};
     try {
-      // The conversation is this machine's from here: a copy its sender left resident elsewhere is marked
-      // moved, so that machine closes its process when it answers. Never a refusal: a machine that died
-      // leaves its rows resident, and moving those is what this command is for.
-      for (const r of (await io.residentElsewhere('desk')).filter((x) => x.claude_session_id === claudeId)) {
-        if ((await io.patchDeskSessionIf(r.id, 'resident', { status: 'transferred', ended: new Date().toISOString(), working: false })).length) {
-          taken.push(r.id);
-          console.warn(`[commands] a conversation resumed here was still resident on another machine\n${r.id} (${r.worker}), command ${cmd.id}`);
-        }
-      }
+      giveBack = await takeCopies((await io.residentElsewhere('desk')).filter((r) => r.claude_session_id === claudeId),
+        { patchIf: io.patchDeskSessionIf, tag: 'commands' });
       // A prompt rides along when the Pi hands over a resume it had no room for (pi-desk handResumeToMac),
       // and `moved` when it closed a session mid-turn for doing heavy work there (pi-desk onHeavy).
       const note = moved
@@ -528,11 +521,7 @@ async function run(cmd) {
         .catch((e) => console.error('[commands] confirming recovered messages:', e.message));
       return `resumed ${claudeId.slice(0, 8)} here (${how})`;
     } catch (e) {
-      // Nothing runs here, so the copies are given back rather than left marked as moved.
-      if (!opened) for (const id of taken) {
-        await io.patchDeskSessionIf(id, 'transferred', { status: 'resident', ended: null })
-          .catch((e2) => console.error(`[commands] restoring ${id} after a failed resume:`, e2.message));
-      }
+      if (!opened) await giveBack();
       throw e;
     } finally { endLaunch(); }
   }
