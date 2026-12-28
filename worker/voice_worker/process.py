@@ -196,11 +196,15 @@ def process_request(db: Supabase, req: dict) -> None:
     # of running a fresh hub `claude -p`. The conversation shows in the xterm panel.
     if focus != "hub":
         log(f"focus={focus!r}: injecting into wall terminal via orchestrator")
-        ok, err = inject_to_terminal(transcript)
-        if not ok and hand_off(db, req, err or "inject failed"):
+        ok, err, maybe = inject_to_terminal(transcript)
+        if not ok and not maybe and hand_off(db, req, err or "inject failed"):
             return   # only the Mac runs the orchestrator; another worker may reach it
         finish(db, req, {"status": "done", "result": "(injected to terminal)"} if ok else
                {"status": "error", "error": err or "inject failed"})
+        if not ok:
+            alert_failure("inject", err or "inject failed",
+                          f"Request {rid} ({transcript[:200]!r}) for the focused session ENDED AS AN ERROR here: "
+                          + ("its words may already have been typed there." if maybe else "no other worker could take it."))
         return
 
     # Dedup: multiple always-on listeners (ESP + Mac) hear one utterance, so it lands as several requests
