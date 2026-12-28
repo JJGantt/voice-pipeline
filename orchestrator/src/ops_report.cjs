@@ -78,11 +78,14 @@ async function flushSpool() {
   try {
     const p = spoolPath();
     if (!fs.existsSync(p)) return;
-    const lines = fs.readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+    const read = fs.readFileSync(p);
+    const lines = read.toString().split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
     const errors = lines.filter((l) => l.kind === 'error').map((l) => l.item);
     const occurrences = lines.filter((l) => l.kind === 'occurrence').map((l) => l.item);
     if ((!errors.length || await post('error', errors)) && (!occurrences.length || await post('occurrence', occurrences))) {
-      fs.rmSync(p, { force: true });
+      // Only what was read goes: a report that failed while these were being sent was added after it.
+      const left = fs.readFileSync(p).subarray(read.length);
+      if (left.length) fs.writeFileSync(p, left); else fs.rmSync(p, { force: true });
     }
   } finally { flushing = false; }
 }
