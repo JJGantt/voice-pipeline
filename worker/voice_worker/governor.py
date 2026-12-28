@@ -16,6 +16,22 @@ AO_IGNORE_STREAK_OFF = 3    # consecutive ignored turns that put the brakes on�
 AO_IGNORE_WINDOW_S = 300    # …when they all land within this window — a rate, not a lifetime count
 
 
+def _settings(**values) -> None:
+    """Write app_settings values in one statement: all of them or none, and no reader sees half."""
+    at = now_iso()
+    httpx.post(f"{SUPABASE_URL}/rest/v1/app_settings?on_conflict=key",
+               headers={**headers(), "Prefer": "resolution=merge-duplicates"},
+               json=[{"key": k, "value": v, "updated_at": at} for k, v in values.items()],
+               timeout=10).raise_for_status()
+
+
+def _rows(table: str, params: dict) -> list:
+    """A read, or an exception: an error body read as rows would pass for a quiet room or a short thread."""
+    r = httpx.get(f"{SUPABASE_URL}/rest/v1/{table}", params=params, headers=headers(), timeout=5)
+    r.raise_for_status()
+    return r.json()
+
+
 def maybe_auto_disable_wakefree() -> None:
     """A run of nothing-but-noise means nobody is talking TO the assistant: switch always-on off and let
     the wake words take over (they stay live when wake-free is off, so voice never goes dark). The streak
@@ -23,35 +39,23 @@ def maybe_auto_disable_wakefree() -> None:
     worker judged each turn; any acted-on command breaks it, and a streak that straddles a quiet gap
     (older than the window) doesn't count — only a currently-noisy room flips the mode."""
     try:
-        r = httpx.get(f"{SUPABASE_URL}/rest/v1/voice_messages",
-                      params={"select": "ignored,created_at", "focus": "eq.hub", "role": "eq.user",
-                              # id is a UUID — ordering by it is lexical, not recency. created_at only.
-                              "order": "created_at.desc", "limit": str(AO_IGNORE_STREAK_OFF)},
-                      headers=headers(), timeout=5)
-        rows = r.json()
+        rows = _rows("voice_messages", {
+            "select": "ignored,created_at", "focus": "eq.hub", "role": "eq.user",
+            # id is a UUID — ordering by it is lexical, not recency. created_at only.
+            "order": "created_at.desc", "limit": str(AO_IGNORE_STREAK_OFF)})
         if len(rows) < AO_IGNORE_STREAK_OFF or not all(row.get("ignored") for row in rows):
             return
         oldest = datetime.fromisoformat(str(rows[-1]["created_at"]).replace("Z", "+00:00"))
         if (datetime.now(timezone.utc) - oldest).total_seconds() > AO_IGNORE_WINDOW_S:
             return
-        g = httpx.get(f"{SUPABASE_URL}/rest/v1/app_settings",
-                      params={"key": "eq.wakefree_enabled", "select": "value"},
-                      headers=headers(), timeout=5)
-        grows = g.json()
+        grows = _rows("app_settings", {"key": "eq.wakefree_enabled", "select": "value"})
         if not (grows and str(grows[0].get("value")).strip().lower() in ("1", "true", "on", "yes")):
             return   # already off — nothing to flip
-        # Marker FIRST, then the flip: an auto-off must stay distinguishable from the user turning
-        # always-on off by voice — only a MARKED off self-heals after the cooldown below.
-        # A refused marker stops here: the flip without it reads as the user's own off, which never re-arms.
-        httpx.post(f"{SUPABASE_URL}/rest/v1/app_settings?on_conflict=key",
-                   headers={**headers(), "Prefer": "resolution=merge-duplicates"},
-                   json={"key": "wakefree_autooff_at", "value": now_iso(), "updated_at": now_iso()},
-                   timeout=10).raise_for_status()
-        httpx.post(f"{SUPABASE_URL}/rest/v1/app_settings?on_conflict=key",
-                   headers={**headers(), "Prefer": "resolution=merge-duplicates"},
-                   json={"key": "wakefree_enabled", "value": "0", "updated_at": now_iso()},
-                   timeout=10).raise_for_status()
-        log(f"always-on auto-disabled: last {AO_IGNORE_STREAK_OFF} turns all noise within the hour")
+        # The marker and the flip together: an auto-off must stay distinguishable from the user turning
+        # always-on off by voice — only a MARKED off self-heals after the cooldown below. Written apart, a
+        # heartbeat landing between them reads the marker as stale and clears it, and the off never re-arms.
+        _settings(wakefree_autooff_at=now_iso(), wakefree_enabled="0")
+        log(f"always-on auto-disabled: last {AO_IGNORE_STREAK_OFF} turns all noise")
     except Exception as e:  # noqa: BLE001 — the governor must never take a turn down
         report_failure(f"wakefree auto-off check failed: {e}", e)
 
@@ -81,21 +85,14 @@ def maybe_auto_reenable_wakefree() -> None:
     _ao_reenable_check["t"] = now
     _ao_reenable_check["interval"] = 300.0
     try:
-        r = httpx.get(f"{SUPABASE_URL}/rest/v1/app_settings",
-                      params={"key": "in.(wakefree_enabled,wakefree_autooff_at)", "select": "key,value"},
-                      headers=headers(), timeout=5)
-        s = {row["key"]: row["value"] for row in r.json()}
+        s = {row["key"]: row["value"] for row in _rows(
+            "app_settings", {"key": "in.(wakefree_enabled,wakefree_autooff_at)", "select": "key,value"})}
         marker = (s.get("wakefree_autooff_at") or "").strip()
         enabled = str(s.get("wakefree_enabled", "0")).strip().lower() in ("1", "true", "on", "yes")
 
-        def _set(k, v):
-            httpx.post(f"{SUPABASE_URL}/rest/v1/app_settings?on_conflict=key",
-                       headers={**headers(), "Prefer": "resolution=merge-duplicates"},
-                       json={"key": k, "value": v, "updated_at": now_iso()}, timeout=10).raise_for_status()
-
         if enabled:
             if marker:
-                _set("wakefree_autooff_at", "")   # re-enabled by hand before the cooldown — clear the stale marker
+                _settings(wakefree_autooff_at="")   # re-enabled by hand before the cooldown — clear the stale marker
             return
         if not marker:
             return   # manual off — stays off until the user says otherwise
@@ -104,10 +101,8 @@ def maybe_auto_reenable_wakefree() -> None:
                - datetime.fromisoformat(marker.replace("Z", "+00:00"))).total_seconds()
         if age < AO_AUTOOFF_COOLDOWN_S:
             return
-        p = httpx.get(f"{SUPABASE_URL}/rest/v1/voice_presence",
-                      params={"select": "heard_jared_at"}, headers=headers(), timeout=5)
         stamps = []
-        for row in p.json():
+        for row in _rows("voice_presence", {"select": "heard_jared_at"}):
             v = row.get("heard_jared_at")
             if v:
                 try:
@@ -116,8 +111,7 @@ def maybe_auto_reenable_wakefree() -> None:
                     log_occurrence(f"wakefree re-arm: unreadable heard_jared_at {v!r}, skipped")
         if stamps and (datetime.now(timezone.utc) - max(stamps)).total_seconds() < AO_REARM_QUIET_S:
             return   # the room is still talking — hold the brake
-        _set("wakefree_enabled", "1")
-        _set("wakefree_autooff_at", "")
+        _settings(wakefree_enabled="1", wakefree_autooff_at="")
         log(f"always-on auto-re-enabled: quiet after {int(age)}s braked")
     except Exception as e:  # noqa: BLE001 — never take the heartbeat down
         report_failure(f"wakefree auto-reenable check failed: {e}", e)
