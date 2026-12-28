@@ -22,12 +22,18 @@
 import fs from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { patchDeskSession } from './supabase.js';
+import { patchDeskSession, patchDeskSessionIf } from './supabase.js';
 import { closeTabForTty } from './applescript.js';
-import { codexPrompt } from './codex.js';
+import { codexPrompt, codexSessionOf } from './codex.js';
 import { backgroundOf, backgroundHolds, sessionOf } from './discover.js';
 
 const exec = promisify(execFile);
+
+/** What the reaper reaches outside itself; the tests pass their own. */
+const real = {
+  patchDeskSession, patchDeskSessionIf, closeTabForTty, backgroundOf, sessionOf, codexSessionOf,
+  ps: async () => (await exec('ps', ['-Ao', 'pid=,ppid=,command='], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 })).stdout,
+};
 
 // How long a hosted session sits idle before it is parked. Resuming costs a launch, not the
 // conversation, so this is short.
@@ -146,10 +152,9 @@ export function parentIsTmux(psOut, pid) {
   return !!parent && /(^|\/)tmux\b/.test(parent.cmd);
 }
 
-async function inTmux(pid) {
+async function inTmux(pid, io) {
   try {
-    const { stdout } = await exec('ps', ['-Ao', 'pid=,ppid=,command='], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
-    return parentIsTmux(stdout, pid);
+    return parentIsTmux(await io.ps(), pid);
   } catch (e) {
     // Unknown is treated as on screen: never park on a guess.
     console.warn('[idle] ps for the parent of %s failed:', pid, e.message);
@@ -157,10 +162,9 @@ async function inTmux(pid) {
   }
 }
 
-async function runningCommand(pid) {
+async function runningCommand(pid, io) {
   try {
-    const { stdout } = await exec('ps', ['-Ao', 'pid=,ppid=,command='], { timeout: 10000, maxBuffer: 32 * 1024 * 1024 });
-    return hasCommand(stdout, pid);
+    return hasCommand(await io.ps(), pid);
   } catch (e) {
     // Unknown is treated as busy: never park on a guess.
     console.warn('[idle] ps for the shells under %s failed:', pid, e.message);
@@ -180,9 +184,10 @@ export function idleSince(row) {
 }
 
 /** Whether a session read as idle has started something since: its live record is no longer idle, or its
- *  transcript has grown past the size it was judged at. */
-export function wokeSince(session, transcriptPath, bytes) {
-  if (session && (session.busy !== false || session.waiting)) return true;
+ *  transcript has grown past the size it was judged at. `shellHung`: it was judged with a background shell
+ *  running, so a record that still says only that is no news. */
+export function wokeSince(session, transcriptPath, bytes, shellHung = false) {
+  if (session && ((session.busy !== false && !(shellHung && session.shell)) || session.waiting)) return true;
   if (!transcriptPath) return false;
   try { return fs.statSync(transcriptPath).size > bytes; }
   catch (e) { if (e.code !== 'ENOENT') console.warn('[idle] stat of %s:', transcriptPath, e.message); return false; }
@@ -192,12 +197,12 @@ export function wokeSince(session, transcriptPath, bytes) {
  * One look at a resident row whose process is `proc`. Records a keyboard touch, and parks the
  * session when it is hosted-only and has been idle long enough. Returns true when it parked it.
  */
-export async function reapIdle(row, proc, transcriptBytes) {
+export async function reapIdle(row, proc, transcriptBytes, io = real) {
   if (!proc || row.status !== 'resident') return false;
   // Only a session on the Mac's screen can be the user's: one running headless in tmux has no keyboard,
   // whatever its row says, so it parks once idle. touched_at on a tmux row is unreliable anyway (a resume
   // this process started is adopted as a resume by hand when its process shows before its row).
-  const shown = !(await inTmux(proc.pid));
+  const shown = !(await inTmux(proc.pid, io));
   if (shown) {
     // A session opened by hand at the Mac is the user's by definition.
     if (row.origin === 'adopted') return false;
@@ -206,19 +211,21 @@ export async function reapIdle(row, proc, transcriptBytes) {
     if (touched) {
       touchedIds.add(row.id);
       row.touched_at = touched;
-      await patchDeskSession(row.id, { touched_at: touched });
+      await io.patchDeskSession(row.id, { touched_at: touched });
       console.log(`[idle] ${row.id} was typed into at the Mac — kept until he closes it`);
       return false;
     }
   }
 
-  if (proc.busy !== false || proc.waiting) return false;
+  // Between turns is `idle`, or `shell` (busy null) while a background shell runs on: that one is held below,
+  // and only until the shell is judged hung.
+  if ((proc.busy !== false && !proc.shell) || proc.waiting) return false;
   const idleFor = Date.now() - idleSince(row);
   if (!(idleFor >= IDLE_PARK_MS)) return false;
   // A background agent or shell is still working for it; parking the session would kill that work,
   // unless it has been quiet so long the work is hung (discover.js BACKGROUND_HUNG_MS).
-  const bg = await backgroundOf(proc, row.transcript_path);
-  const busyUnder = bg.bg_shell || bg.bg_agents || await runningCommand(proc.pid);
+  const bg = await io.backgroundOf(proc, row.transcript_path);
+  const busyUnder = bg.bg_shell || bg.bg_agents || await runningCommand(proc.pid, io);
   if (busyUnder && backgroundHolds(idleFor)) return false;
   // The mirror has to hold the whole conversation, or a resume on the other machine starts short.
   // (A Codex rollout is never mirrored, and resumes only here.)
@@ -229,11 +236,14 @@ export async function reapIdle(row, proc, transcriptBytes) {
   }
 
   // Everything above was read when the tick began, and a follow-up can have started a turn since.
-  if (row.agent !== 'codex' && wokeSince(sessionOf(proc.pid), row.transcript_path, transcriptBytes)) return false;
+  const now = row.agent === 'codex' ? io.codexSessionOf(proc.pid) : io.sessionOf(proc.pid);
+  if (wokeSince(now, row.transcript_path, transcriptBytes, !!proc.shell)) return false;
 
-  await closeTabForTty(row.tty);
+  await io.closeTabForTty(row.tty);
   const status = row.claude_session_id ? 'evicted' : 'ended';
-  await patchDeskSession(row.id, { status, ended: new Date().toISOString(), working: false });
+  // Only while the row is still this machine's: closing takes seconds, and one handed to another machine
+  // meanwhile reads `transferred`, which must stand.
+  await io.patchDeskSessionIf(row.id, 'resident', { status, ended: new Date().toISOString(), working: false });
   row.status = status;
   scanned.delete(row.id);
   console.log(`[idle] parked ${row.id} (${row.label || row.repo}) — idle ${Math.round(idleFor / 60000)}m${shown ? ', never used at the Mac' : ', in the background'}`);
