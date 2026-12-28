@@ -68,7 +68,8 @@ for (const kind of ['name', 'path']) {
     fs.unlinkSync(file);
     assert.throws(() => execFileSync('tmux', [...sock, 'has-session', '-t', 'r'], { stdio: 'pipe' }));
     const pids = await reviveLostSocket(label, { report: () => {} });
-    assert.equal(pids.length, 1);
+    // At least: a server started a moment ago can still have the parent it forked from in the process list.
+    assert.ok(pids.length >= 1);
     execFileSync('tmux', [...sock, 'has-session', '-t', 'r']);
   });
 }
