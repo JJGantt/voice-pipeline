@@ -193,6 +193,10 @@ A move is prepared before anything is closed: Fly is woken first, so a destinati
 leaves the session running where it is, and a handoff that fails after the close resumes the session
 again where it was.
 
+Sending one to Fly is `orchestrator/src/tofly.js`, shared by both hosts. A conversation already running on a
+machine that is up gets the words there as a `follow_up`; otherwise its row is claimed only while it still
+reads as it was read, and put back when the move could not be asked for.
+
 `desk_dead_letters` is only for a command NO machine could take — Fly would not wake, or the work cannot
 move (a Codex conversation lives only where it ran) — and every dead letter is a `console.error`. The
 whole payload is kept, prompt included: a dispatched prompt is usually minutes of dictated speech nobody
@@ -229,7 +233,9 @@ mid-turn last, and a session launched with words is never parked for the next ar
 (3 minutes at most, `pi-desk/arriving.js`): its row reads `working: false` until its first turn starts.
 The same hold covers a follow-up from the moment its command is claimed, because follow-ups run beside launches
 and the idle reaper.
-An idle arrival parked for the next one is normal, and is not reported as failing to come up. Codex sessions and
+A session whose turn was over but was waiting on background work it had started
+loses that work's result in a move, or when its process vanishes: nothing wakes it, and `lostBackgroundReport`
+(`route.js`) names each one in one error. An idle arrival parked for the next one is normal, and is not reported as failing to come up. Codex sessions and
 ones with nothing mirrored cannot move; they are named in the answer and reported as errors. A Mac
 session Jared opened by hand or typed into at the Mac never moves (`route.js` `staysOnMachine`): it is
 work in front of him, and a closed lid or a Wi-Fi drop must not take it away.
@@ -535,6 +541,10 @@ per resume, so `resume_session` looks for ANY resident row with the same `claude
 delivers to it, rather than checking only the row it was named by: two resumes naming two parked rows of
 one conversation each pass a per-row check, and the two processes then write one transcript.
 
+Every close on the Mac waits for the process to exit (`orchestrator/src/exit.js`: `/exit`, then SIGTERM, then
+its terminal taken away) and throws when it will not, so no caller marks a session closed, or resumes it
+elsewhere, with its process still writing the transcript.
+
 Closing a session in a Terminal window (adopted ones) is `/exit` typed into the tab, then SIGTERM if
 it is ignored. A Terminal TAB does not understand AppleScript's `close` (it answers -1708), so
 `closeTabForTty` closes the window only when that tab is the last one in it.
@@ -634,8 +644,8 @@ minutes (`IDLE_PARK_MS`), with its mirror complete and no Bash tool still runnin
 line sources `shell-snapshots/snapshot-` (`hasCommand`). Any shell child is not the test, because Claude Code keeps
 a `/bin/sh` wrapping `git fsmonitor--daemon` under every session, which would keep every one resident. Background
 work (a Bash tool shell, a background shell or agent) holds a session only until it has been quiet
-`BACKGROUND_HUNG_MS` (6 h, discover.js): past that the work is treated as hung and the session is parked with a
-warning. pi-desk's reaper on the Pi and Fly uses the same limit. Without it, an `until` loop waiting on a file
+`BACKGROUND_HUNG_MS` (6 h, discover.js): past that the work is treated as hung and the session is parked with
+an error. pi-desk's reaper on the Pi and Fly uses the same limit. Without it, an `until` loop waiting on a file
 that nothing will ever write pins its session's ~300 MB on the Pi indefinitely. Parking
 keeps the whole conversation, and a follow-up resumes it. A tmux session has no keyboard, so nothing marks one as
 the user's: `touched_at` is not consulted for it, and is unreliable there anyway, because a resume this process

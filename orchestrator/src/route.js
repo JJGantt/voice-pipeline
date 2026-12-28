@@ -76,6 +76,22 @@ export function sessionModel(v) {
   return /^(opus|sonnet|haiku|fable|claude-[a-z0-9.-]+)(\[1m\])?$/.test(m) ? m : null;
 }
 
+/** The background work a session's row says it was waiting on (desk_sessions bg_shells, bg_agents), by name;
+ *  "a background command" when only that there was one is known; null when none. */
+export function lostBackground(row) {
+  const names = [row?.bg_shells, row?.bg_agents].flatMap((v) => (Array.isArray(v) ? v : [])).filter(Boolean);
+  return names.length ? names.join('; ') : row?.bg_shell === true ? 'a background command' : null;
+}
+
+/** The error for sessions cut off from background work they were waiting on (`what` says how), or null when
+ *  none was. Nothing wakes such a session. The names are below the first line, by which reports are counted. */
+export function lostBackgroundReport(what, rows) {
+  const lost = rows.map((r) => [r, lostBackground(r)]).filter(([, work]) => work);
+  if (!lost.length) return null;
+  return `${what} with background work running; its result will not reach the session\n`
+    + lost.map(([r, work]) => `${r.label || 'unnamed'} (${r.id}): ${work}`).join('\n');
+}
+
 /**
  * The resume_mirrored payload that moves a session's conversation, from its desk_sessions row. Every
  * movable session (Claude, with a conversation bound) can be resumed this way on any machine, because

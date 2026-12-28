@@ -118,15 +118,17 @@ the server to accept the ESP. Firmware flashed before the token existed cannot c
 
 ## Tests
 
-Three suites, each covering what is costly to break and nothing else: the worker's claiming,
-failover, dedupe and press-provenance gate (`worker/tests`), the voice server's token auth and settings backstop
-(`server/tests`), and the orchestrator's auth and transcript handling (`orchestrator/test`). They
+The worker (`worker/tests`: claiming, failover, dedupe, signing, the press gate, the warm client's recycle, the
+governor, outbound calls), the voice server (`server/tests`: token auth, settings, the capture state machine), the
+Mac's session host (`orchestrator/test`: the command queue, the reconcile tick, fencing, the idle reaper,
+transcripts, the mirror), and the modules `pi-desk` is built from (`pi-desk/test`). They
 stub only outside services (Supabase, Claude, Groq). From the repo root:
 
     python3.11 -m venv .venv-test
     .venv-test/bin/pip install -r worker/requirements-test.txt -r server/requirements.txt
     .venv-test/bin/python -m pytest worker/tests server/tests
     (cd orchestrator && npm test)
+    node --experimental-detect-module --test pi-desk/test/*.test.js
 
 `server/requirements.txt` installs about 5 GB (plus about 3 GB of pip cache), which fills the Fly
 session machine's 10 GB volume and every session on it with it. There, for a worker-only change,

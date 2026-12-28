@@ -144,8 +144,9 @@ The worker writes that time to `app_settings` (e.g. `wakefree_rearm_at`) wheneve
 
 An evacuation gives the carry-on note only to a session whose row reads `working`. One that ended its turn
 waiting for a background command (`bg_shell` or `bg_agents` on its row) is resumed with no words, or parked
-to fit the next arrival, and the command it waited for was on the machine that stopped: nothing wakes it and
-nothing reports it. Seen 2026-12-27: eight of the nine sessions moved off the Mac at 14:55 were in this state.
+to fit the next arrival, and the command it waited for was on the machine that stopped: nothing wakes it
+(each is named in one error, `lostBackgroundReport`). Seen 2026-12-27: eight of the nine sessions moved off
+the Mac at 14:55 were in this state.
 Options: resume each with a note that its background command is gone (each costs a turn over its whole
 context, and all but one or two land on Fly), or leave it parked and report it by name. Jared's to choose.
 
@@ -156,19 +157,11 @@ Both drains run commands one at a time. A launch that clones, or a wake of Fly, 
 it; lateness is judged when the queue is read, so they are no longer sent to Fly as expired, but they
 still wait. Follow-ups and stops run outside the loop on both hosts; launches and resumes do not.
 
-### `resume_mirrored` does not check that nobody else holds the conversation
-
-`sendToFly` marks its row `transferred` without a condition, and `resume_mirrored` launches without checking
-for another machine's resident row of the same conversation. Fencing closes the older copy afterwards. Refusing on a resident row is not the fix: a machine
-that died leaves its rows resident, and moving those is what the command is for.
-
-### The Mac's `end_session` and `moveScreen` close before they know the process is gone
-
-`closeTabForTty` now throws when the process list cannot be read, so these fail instead of marking a
-live session parked. They still wait fixed times (3 s, 1.5 s) for the process instead of its exit.
-
 ### pi-desk
 
+- `resume_mirrored` on the Pi and Fly launches without looking for a copy already running there or left resident
+  elsewhere, as the Mac's does (`commands.js`); fencing closes the older copy afterwards. Refusing on a resident
+  row is not the fix: a machine that died leaves its rows resident, and moving those is what the command is for.
 - A row whose launch is still in progress can read as `evicted` for one tick (`reconcile` sees no pane
   yet).
 - `bindWhenUp` asks tmux once a second for up to 90 s after every launch. The process's session record
@@ -178,13 +171,17 @@ live session parked. They still wait fixed times (3 s, 1.5 s) for the process in
 
 - `registry.js` scans every 15 s and `repos.js` every 60 s; the idle reaper runs `ps` each tick.
 
+### Restarts of the Mac host
+
+- If queueing the resume of a session cut off mid-turn fails after its row is parked, it is reported and not
+  tried again; one launched under 90 s before the restart is parked and not resumed; and when only the Codex
+  process list fails on the first tick, Codex sessions cut off mid-turn are parked without a resume.
+
 ### No tests
 
-`commands.js` (every handler, `execute`, `recordDone`, `sweepAbandonedClaims`), `deskSessions.js` (the
-reconcile tick, adoption, fencing, `closeAfterTurn`, `moveAfterTurn`), `idle.js` `reapIdle`,
-`applescript.js`, and all of `pi-desk/index.js` except what `finish.js`, `husk.js`,
-`macConfirm.js` and `moved.js` hold. The handlers take their database and tmux calls from module imports,
-so testing them means passing those in, as `rented-desk/host.js` does.
+`pi-desk/index.js` itself, whose handlers take the database and tmux from module scope (only the modules it
+calls are tested: `arriving.js`, `finish.js`, `moved.js`, `tofly.js` and the like); `applescript.js` and the
+real tmux closing; in `deskSessions.js` `markTtyRead`, naming, `watchLaunched` and the watcher's hooks.
 
 ## Worker
 
@@ -195,7 +192,9 @@ so testing them means passing those in, as `rented-desk/host.js` does.
   reclaim, the governor), against the one CLAUDE.md § The slow polls describes.
 - The always-on re-arm check reads `app_settings` every 5 minutes (60 s while the brake holds); that table
   is in the realtime publication.
-- No tests: `runners.py` `_recycle`, `governor.py`, `transcribe.py`, `outbound.py`.
+- `ping_esp_led` sends each ping on its own thread, so on a very short command `off` can overtake `blink`; the
+  180 s safety timer clears it.
+- No tests: `transcribe.py`, the brake's passive voice sensor.
 
 ## Where a command's time goes (2026-12-20 to 12-27, 223 commands)
 
@@ -236,8 +235,11 @@ Waits that could come off the path, none built:
 - The firmware never restarts itself after a long link failure.
 - The Mac listener (disabled) signs wake-word commands `always_on: True`; `wakefree.py` makes one Groq
   attempt, closes a row unguarded (`wakefree.py:419`), and `wakefree.out.log` has no rotation.
-- No tests: `session.connection` (the whole capture state machine), `transcribe.py`, `voiceid.py`,
-  `led.py`, `esp.py`; `wakefree.py`, the listener, pi-audio and the firmware.
+- An encoder that crashes at accept loses that capture with only the handler's general error.
+- By reading only: `transcribe.py`'s two Groq timeouts plus the OpenAI fallback can reach about 90 s, the age at
+  which the worker ends a stuck `transcribing` row, so a transcript arriving at the very end could be dropped.
+- No tests: `transcribe.py`, `voiceid.py`'s model code, enrollment, `led.py`'s timers, `esp.py`; `wakefree.py`,
+  the listener, pi-audio and the firmware.
 
 ## rented-desk: before `app_settings.rented_desk` leaves `off`
 
@@ -267,12 +269,8 @@ Known limits that do not block it:
   as not delivered, so a resend doubles them.
 - The Mac fails a follow-up to a session that has just moved away, where the Pi passes it on (`pi-desk/moved.js`
   `forwardMovedFollowUp`).
-- `sessionWatch.js` `pushUntilHeard` puts the session id in the report's first line, so every session counts alone
-  and `reached the hub only on try N` never reaches its watch. Move the id to the second line.
 - Two resident rows for one `claude_session_id` are compared by neither desk.
 - A session held by a peer message (`Held peer message`) shows as waiting with no dialog, and nothing says so.
 - Fly's `/data` free space is checked only at boot.
 - Nothing compares the data-layer copies inside the two Fly images with data-layer's own main.
 - A move that finds no interrupt line to rewrite (`unmarkMoveInterrupt`) says nothing.
-- The Fly voice worker's image does not yet have the report of a failed Claude Code update (36f1752); it ships
-  with the next `fly-worker/deploy.sh`.

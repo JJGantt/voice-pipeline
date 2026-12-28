@@ -22,7 +22,7 @@ import { config } from './config.js';
 import { deskSession, deskSessionsFor, deskRowsOf, patchDeskSession, patchDeskSessionIf, upsertDeskSession, residentElsewhere,
          insertCommand, sb } from './supabase.js';
 import { reportUncarried } from './undelivered.js';
-import { movedTo, RESTARTED_MARKER } from './route.js';
+import { movedTo, RESTARTED_MARKER, lostBackgroundReport } from './route.js';
 import { sweepStashedPrompts } from './handoff.js';
 import { claudeProcesses } from './discover.js';
 import { mirrorUp, mirrorReset, mirroredTo } from './mirror.js';
@@ -455,6 +455,9 @@ async function reconcile(row, proc, startup, starting, io) {
     }
     restartOwed.delete(row.id);
     if (!won?.length) return true;
+    // From `before`: the patch has cleared these. A turn that is resumed is told its machine restarted.
+    const lost = !resumeAfter && lostBackgroundReport('[desk-sessions] a session\'s process vanished', [before]);
+    if (lost) console.error(lost);
   } else if (Object.keys(changes).length || seenStale) {
     await io.patchDeskSession(row.id, { ...changes, last_seen: patch.last_seen });
     // The reaper measures idleness from it, right after this.

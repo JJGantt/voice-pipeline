@@ -36,7 +36,7 @@ function read() {
 
 let current = read();
 try {
-  fs.watch(STORE_DIR, () => { current = read(); });
+  fs.watch(STORE_DIR, () => { current = read(); }).unref();   // alone, it does not keep the process running
 } catch (e) { console.error(`[login] cannot watch ${STORE_DIR}: ${e.message}`); }
 
 /** ISO expiry of this machine's interactive login, or null when there is none. */

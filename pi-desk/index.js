@@ -49,6 +49,7 @@ import { sessionOf, backgroundOf, backgroundHolds } from '../orchestrator/src/di
 import { codexSessionOf, codexReady } from '../orchestrator/src/codex.js';
 import { sweepScratch } from './scratch.js';
 import { forwardMovedFollowUp } from './moved.js';
+import { sendToFly as moveToFly } from '../orchestrator/src/tofly.js';
 import { signedRow, refuseUnsigned } from '../orchestrator/src/desksign.js';
 import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
@@ -64,7 +65,7 @@ import { markTurnStart } from '../orchestrator/src/turnStart.js';
 import { mirrorUp, mirrorDown, mirrorReset, mirrorHas, mirrorOffsetAfterDown, mirroredTo } from '../orchestrator/src/mirror.js';
 import { recoverUndelivered, confirmCarried, reportUncarried } from '../orchestrator/src/undelivered.js';
 // Where work goes when this machine cannot take it now, shared with the Mac (route.js).
-import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, flyCommandFor, sessionModel,
+import { wakeFly, presenceReady, nextMachine, handedVerdict, Reroute, mirroredPayload, lostBackgroundReport, sessionModel,
          MOVED_DEAD_MARKER, RESTARTED_MARKER, evacuateVerdict, staysOnMachine, movedTo, DESK_WORKER } from '../orchestrator/src/route.js';
 
 // Postgres and JS spell the same instant differently, so timestamps are compared as instants.
@@ -271,6 +272,8 @@ async function closeAfterTurn(name, tail) {
  * `self` so the destination restarts its turn and says it moved itself (movednote.js dueMove).
  */
 const selfMoving = new Set();
+/** Self-moves already queued whose stamp is not cleared yet: session -> when it asked. */
+const moveSent = new Map();
 async function moveAfterTurn(name, tail) {
   if (selfMoving.has(name)) return;
   selfMoving.add(name);
@@ -278,12 +281,18 @@ async function moveAfterTurn(name, tail) {
     const row = (await sb(`desk_sessions?id=eq.${encodeURIComponent(name)}&select=*`))?.[0];
     const move = dueMove(row, tail, row?.pid ? sessionOf(row.pid)?.busy === true : false);
     if (!move) return;
+    // Queued before the stamp is cleared: the stamp is the only record of the move, so one cleared first is
+    // lost for good when the queueing fails. Remembered, so a failed clearing does not queue it twice.
+    if (moveSent.get(name) !== move.at) {
+      await sendCommand('transfer_session', { target: MACHINE, session: name, to: move.to, self: true,
+                                              ...(move.show ? { show: true } : {}) });
+      moveSent.set(name, move.at);
+      console.log(`[pi-desk] ${name} finished its turn; moving it to ${move.to}, as it asked`);
+    }
     await sb(`desk_sessions?id=eq.${encodeURIComponent(name)}`, {
       method: 'PATCH', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ move_after_turn: null }),
     });
-    await sendCommand('transfer_session', { target: MACHINE, session: name, to: move.to, self: true,
-                                            ...(move.show ? { show: true } : {}) });
-    console.log(`[pi-desk] ${name} finished its turn; moving it to ${move.to}, as it asked`);
+    moveSent.delete(name);
   } catch (e) {
     console.error(`[pi-desk] moving ${name} after its turn, as it asked, failed:`, e.message);
   } finally { selfMoving.delete(name); }
@@ -479,6 +488,8 @@ async function onHeavy(name, usage) {
     try {
       const id = await handResume(row, target, { prompt: midTurn ? MOVED_MARKER : null, moved: why, midTurn });
       console.log(`[pi-desk] ${name} ${handedVerdict(target, id)}`);
+      const lost = !midTurn && lostBackgroundReport('[pi-desk] a session was moved for its memory', [row]);
+      if (lost) console.error(lost);
     } catch (e) {
       // Running elsewhere already: a copy started here would be a second writer of one transcript.
       if (e.taken) { console.warn(`[pi-desk] ${e.message}`); return; }
@@ -795,7 +806,7 @@ async function reconcileSessions() {
   // room. The mark is conditional on the row still being resident, so a session another machine already
   // took over is left.
   try {
-    const rows = await sb(`desk_sessions?worker=eq.${WORKER}&status=eq.resident&select=id,working,claude_session_id`);
+    const rows = await sb(`desk_sessions?worker=eq.${WORKER}&status=eq.resident&select=id,label,working,claude_session_id,bg_shell,bg_shells,bg_agents`);
     const liveNames = new Set(residents.map((r) => r.name));
     for (const r of rows || []) {
       if (liveNames.has(r.id)) continue;
@@ -810,6 +821,8 @@ async function reconcileSessions() {
           .catch((e) => console.error(`[pi-desk] resuming ${r.id} after the restart failed:`, e.message));
       } else {
         console.log(`[pi-desk] session left residency: ${r.id}`);
+        const lost = lostBackgroundReport('[pi-desk] a session\'s process vanished', [r]);
+        if (lost) console.error(lost);
       }
     }
     startupSweep = false;
@@ -838,7 +851,7 @@ async function reconcileSessions() {
  *   · a `working` session — a turn is in flight, and cutting it can leave a repo half-edited. Nor one
  *     with a background agent or shell still running, whose transcript goes quiet while that work goes on,
  *     until it has been quiet BACKGROUND_HUNG_MS (discover.js): past that the work is hung (a loop
- *     waiting on a file nothing will write) and the session is reaped with a warning.
+ *     waiting on a file nothing will write) and the session is reaped, reported as an error.
  *   · a session younger than the cutoff by tmux's clock — `lastActivity` is 0 until the transcript's
  *     first line lands, so a freshly launched session looks maximally idle and would be killed on
  *     the tick after it started.
@@ -853,7 +866,7 @@ async function reapIdleSessions(residents) {
     const idleMs = Date.now() - (r.lastActivity || r.created || 0);
     if (r.working || !quiet || !old || (r.background && backgroundHolds(idleMs)) || wokenSince(r)) { kept.push(r); continue; }
     const idleMin = Math.round(idleMs / 60000);
-    if (r.background) console.warn(`[pi-desk] reaping ${r.name} with background work still running after ${Math.round(idleMs / 3600000)}h quiet (hung)`);
+    if (r.background) console.error(`[pi-desk] reaping a session with background work still running after ${Math.round(idleMs / 3600000)}h quiet (hung); its result will not reach the session\n${r.name}`);
     console.log(`[pi-desk] reaping ${r.name}: idle ${idleMin}m (limit ${Math.round(IDLE_MAX_S / 60)}m)`);
     await park(r.name);
   }
@@ -1338,6 +1351,8 @@ async function run(cmd) {
       }).catch((e2) => console.error(`[pi-desk] parking ${id} after a failed transfer:`, e2.message));
       throw e;
     }
+    const lost = !self && !midTurn && lostBackgroundReport('[pi-desk] a session was transferred', [row]);
+    if (lost) console.error(lost);
     return `handed ${id} to the ${{ mac: 'Mac', pi: 'Pi', fly: 'Fly machine' }[to]}`;
   }
 
@@ -1402,7 +1417,7 @@ async function run(cmd) {
     const used = ids.length ? await sb(`desk_sessions?worker=eq.${worker}&claude_session_id=in.(${ids.join(',')})`
       + `&or=(touched_at.not.is.null,origin.eq.adopted)&select=claude_session_id`) : [];
     const usedHere = new Set((used || []).map((r) => r.claude_session_id));
-    const moved = [], stuck = [], kept = [];
+    const moved = [], stuck = [], kept = [], cutOff = [];
     for (const row of evacuationOrder(rows)) {
       if (staysOnMachine(machine, row, usedHere)) { kept.push(row.id); continue; }
       if (row.agent === 'codex' || !row.claude_session_id) {
@@ -1416,6 +1431,7 @@ async function run(cmd) {
         body: JSON.stringify({ status: 'transferred', ended: now, working: false }),
       });
       if (!won?.length) continue;   // it moved or ended while this ran
+      if (!row.working) cutOff.push(row);   // one mid-turn is told its machine stopped
       try {
         // runCommand, not run: a resume with no room here goes on to the next machine (Fly when the
         // Mac is the one that died) instead of being forced onto a full Pi.
@@ -1433,6 +1449,8 @@ async function run(cmd) {
       }
     }
     if (stuck.length) console.error(`[pi-desk] evacuating ${machine}: could not move ${stuck.join(', ')}`);
+    const lost = lostBackgroundReport(`[pi-desk] evacuating ${machine}: session(s) moved`, cutOff);
+    if (lost) console.error(lost);
     if (kept.length) console.log(`[pi-desk] evacuating ${machine}: kept ${kept.join(', ')} (used at the Mac)`);
     return evacuateVerdict(machine, moved, stuck, kept);
   }
@@ -1504,38 +1522,17 @@ async function readRow(session, forCmd) {
   }
 }
 
-async function sendToFly(cmd, why, status) {
-  const p = cmd.payload || {};
-  const row = ['resume_session', 'follow_up'].includes(cmd.kind)
-    ? (await readRow(String(p.session || ''), cmd.id))
-    : null;
-  const fly = flyCommandFor(cmd, row, MACHINE);
-  if (!fly) {
-    console.error(`[pi-desk] ${cmd.id} (${cmd.kind}) ${why}, and it cannot move to Fly — dead-lettered`);
-    await finish(cmd.id, status, why);
-    return deadLetter(cmd, why);
-  }
-  try {
-    if (row && fly.kind === 'resume_mirrored') {
-      // The conversation moves: the row is marked first, so the machine it was on closes its copy.
-      if (row.worker === WORKER && row.transcript_path) {
-        await mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0)
-          .catch((e) => console.error(`[pi-desk] mirroring ${row.id} up before moving it to Fly failed:`, e.message));
-      }
-      await sb(`desk_sessions?id=eq.${encodeURIComponent(row.id)}`, {
-        method: 'PATCH', headers: { Prefer: 'return=minimal' },
-        body: JSON.stringify({ status: 'transferred', ended: new Date().toISOString(), working: false }),
-      });
-    }
-    const id = await sendCommand(fly.kind, fly.payload);
-    await finish(cmd.id, 'done', handedVerdict('fly', id, why));
-    console.error(`[pi-desk] ${cmd.id} (${cmd.kind}) ${why} — sent to Fly as ${id}`);
-  } catch (e) {
-    console.error(`[pi-desk] ${cmd.id} (${cmd.kind}) ${why}, and sending it to Fly failed (${e.message}) — dead-lettered`);
-    await finish(cmd.id, status, `${why}; Fly: ${e.message}`);
-    await deadLetter(cmd, `${why}; sending it to Fly failed: ${e.message}`);
-  }
-}
+const sendToFly = (cmd, why, status) => moveToFly(cmd, why, status, {
+  from: MACHINE, worker: WORKER, tag: 'pi-desk',
+  readRow: (session) => readRow(session, cmd.id),
+  residents: (claudeId) => sb(`desk_sessions?status=eq.resident&claude_session_id=eq.${encodeURIComponent(claudeId)}&select=id,worker,claude_session_id`),
+  patchIf: (id, was, patch) => sb(`desk_sessions?id=eq.${encodeURIComponent(id)}&status=eq.${was}`, {
+    method: 'PATCH', headers: { Prefer: 'return=representation' }, body: JSON.stringify(patch),
+  }),
+  presence: async (worker) => (await sb(`worker_presence?worker=eq.${worker}&select=last_seen,info`))?.[0] || null,
+  mirrorUp: (row) => mirrorUp(row.claude_session_id, row.transcript_path, row.mirror_offset || 0),
+  wakeFly, insert: sendCommand, recordDone: (c, detail) => finish(c.id, 'done', detail), finish, deadLetter,
+});
 
 /** Whether a tmux session by this name is running here with its agent in it. */
 const aliveHere = async (name) => (await liveSessions()).some((l) => l.name === name && l.alive);

@@ -231,7 +231,7 @@ export async function reapIdle(row, proc, transcriptBytes, io = real) {
   // (A Codex rollout is never mirrored, and resumes only here.)
   if (row.claude_session_id && row.agent !== 'codex' && (row.mirror_offset || 0) < transcriptBytes) return false;
   if (busyUnder) {
-    console.warn(`[idle] parking ${row.id} with background work still running after ${Math.round(idleFor / 3600000)}h quiet (hung): ` +
+    console.error(`[idle] parking a session with background work still running after ${Math.round(idleFor / 3600000)}h quiet (hung); its result will not reach the session\n${row.id}: ` +
       `${(bg.bg_shells || []).concat(bg.bg_agents || []).join('; ') || 'a Bash tool shell'}`);
   }
 

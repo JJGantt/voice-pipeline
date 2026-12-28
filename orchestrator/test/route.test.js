@@ -121,3 +121,19 @@ test('pictures ride along by name when a resume or follow-up moves to another ma
   assert.deepEqual(fu.payload.attachments, ['a.jpg']);
   assert.equal(fu.payload.msg, 'c9');
 });
+
+test('lostBackground: names what a session was waiting on, or null', async () => {
+  const { lostBackground } = await import('../src/route.js');
+  assert.equal(lostBackground({ bg_shell: true, bg_shells: ['npm test'], bg_agents: ['Review'] }), 'npm test; Review');
+  assert.equal(lostBackground({ bg_shell: true, bg_shells: null, bg_agents: null }), 'a background command');
+  assert.equal(lostBackground({ bg_shell: false, bg_shells: null, bg_agents: null }), null);
+});
+
+test('lostBackgroundReport: one report for all, ids below the first line, null when nothing was lost', async () => {
+  const { lostBackgroundReport } = await import('../src/route.js');
+  const said = lostBackgroundReport('evacuating mac', [{ id: 'mac-1', label: 'One', bg_shells: ['a'] }, { id: 'mac-2' }, { id: 'mac-3', bg_shell: true }]);
+  const [first, ...rest] = said.split('\n');
+  assert.doesNotMatch(first, /mac-\d/);
+  assert.deepEqual(rest, ['One (mac-1): a', 'unnamed (mac-3): a background command']);
+  assert.equal(lostBackgroundReport('x', [{ id: 'mac-2' }]), null);
+});

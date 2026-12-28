@@ -503,3 +503,12 @@ test('only this Mac\'s resident row uploads what a session writes', async () => 
   await append(s.row.id, s.file);
   assert.deepEqual(m.seen.mirrored, [s.row.claude_session_id]);
 });
+
+test('a session whose process vanished under background work it was waiting on is reported', async () => {
+  const s = session({ row: { bg_shell: true, bg_shells: ['Run the build'], label: 'Build it' } });
+  const m = mac({ rows: [s.row] });
+  await m.tick();
+  assert.equal(m.db.get(s.row.id).status, 'evicted');
+  assert.equal(errors.length, 1);
+  assert.match(String(errors[0]), /will not reach the session[^]*Build it .*Run the build/);
+});
