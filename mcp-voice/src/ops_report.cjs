@@ -5,6 +5,8 @@
 //   ops.install({ machine: 'fly', service: 'status-hub' });   // uncaught errors + console.error
 //   ops.report(err, { context });                              // an error caught and handled
 //   ops.report(msg, { machine, service, stack });              // on behalf of a client that sent it here
+//   ops.report(msg, { service, diagnostic, trusted });         // with what an app's device knew (README § Crash reports);
+//                                                              // `trusted` only when nobody but the owner can send it
 //   ops.occurrence(msg);                                       // a failure handled by itself (a retry, a blip)
 //   ops.beat(60);                                              // from the loop that does the work
 //
@@ -108,6 +110,12 @@ function report(err, extra = {}) {
   const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
   const fp = `${extra.service || ''}|${message.split('\n')[0].replace(/\d+/g, 'N').slice(0, 200)}`;
   const now = Date.now();
+  const device = extra.diagnostic ? { diagnostic: extra.diagnostic, trusted: extra.trusted === true } : {};
+  // Two crashes with one message can be two places in the code, so a crash is never folded into another.
+  if (extra.diagnostic && extra.diagnostic.kind !== 'error') {
+    return send('error', { machine: extra.machine || MACHINE, service: extra.service || SERVICE, message, at: new Date(now).toISOString(),
+      stack: extra.stack, context: extra.context, ...device });
+  }
   const seen = recent.get(fp);
   if (seen && now - seen.at < COALESCE_MS) { seen.count += 1; seen.last = now; return Promise.resolve(true); }
   // A tail is stamped with its latest repeat, not left for the responder to stamp on arrival: it can be
@@ -119,7 +127,7 @@ function report(err, extra = {}) {
   recent.set(fp, { at: now, last: now, count: 1, message, machine: extra.machine || MACHINE, service: extra.service || SERVICE });
   if (recent.size > 500) recent.delete(recent.keys().next().value);
   return send('error', { machine: extra.machine || MACHINE, service: extra.service || SERVICE, message, at: new Date(now).toISOString(),
-    stack: err instanceof Error ? err.stack : extra.stack, context: extra.context });
+    stack: err instanceof Error ? err.stack : extra.stack, context: extra.context, ...device });
 }
 
 const recentOcc = new Map();
