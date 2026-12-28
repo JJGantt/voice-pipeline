@@ -132,8 +132,12 @@ export function missingFrom(end, commands, { claudeId, rows, current = null, sou
     if (!(c.kind === 'open_session' ? launches.has(c.id) : ids.has(p.session) || p.claude_session_id === claudeId)) continue;
     // Handed on, its words travel in the command it became; refused or failed, its sender was told.
     if (c.status === 'done' ? /^handed to /.test(c.detail || '') : !(c.status === 'running' && sourceDead)) continue;
-    // Before this conversation began (`/clear` in the same session): said in the one before it.
-    if (c.kind !== 'open_session' && end.whole && ms(c.created) < end.firstAt - DELIVERY_MAX_MS) continue;
+    // Before this conversation began (`/clear` in the same session): said in the one before it. A message is
+    // `done` once its transcript holds it, so one done before the first record here was in the last one; the
+    // prompt a session was launched with was too, when this conversation began with a `/clear`.
+    if (end.whole && (c.kind === 'open_session' ? end.said[0]?.text === '/clear'
+      : ms(c.created) < end.firstAt - DELIVERY_MAX_MS
+        || (c.kind === 'follow_up' && c.status === 'done' && ms(c.updated) < end.firstAt))) continue;
     if (seen.has(msgOf(c)) || isSaid(end.said, c)) continue;
     seen.add(msgOf(c));
     out.push(c);
@@ -181,7 +185,7 @@ export async function recoverUndelivered({ sb, cmd, file, prompt = null, here, l
     const commands = await sb(`desk_commands?created=gte.${encodeURIComponent(since)}&kind=in.(${KINDS.join(',')})&status=in.(done,running)`
       + `&or=${encodeURIComponent(`(payload->>claude_session_id.eq.${claudeId}`
         + `${names ? `,payload->>session.in.(${names})` : ''}${launches ? `,id.in.(${launches})` : ''})`)}`
-      + '&select=id,kind,status,claimed_by,created,detail,payload&order=created.asc') || [];
+      + '&select=id,kind,status,claimed_by,created,updated,detail,payload&order=created.asc') || [];
     const sourceDead = p.evacuated === true || (commands.some((c) => c.status === 'running') && await silent(sb, p.from));
     lost = missingFrom(end, commands, { claudeId, rows, current: cmd, sourceDead });
   } catch (e) {

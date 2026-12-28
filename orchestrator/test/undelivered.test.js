@@ -215,3 +215,13 @@ test('words taken back out of the queue are not waiting any more', () => {
   assert.equal(promptsIn([q('enqueue', 'a'), q('remove', 'a')]).queued.length, 0);
   assert.equal(promptsIn([q('enqueue', 'a'), q('popAll')]).queued.length, 0);
 });
+
+test('what was said before a /clear is not sent into the conversation that began with it', async () => {
+  const cleared = [user(120, '<command-name>/clear</command-name>'), user(200, 'something new entirely'), reply(210, 'Done.')];
+  const said = { kind: 'follow_up', updated: at(2) };
+  assert.equal((await recover(cleared, [command(said)])).prompt, null);
+  const rows = [{ id: 'hub-a', command_id: 'c1' }];
+  assert.equal((await recover(cleared, [command({ kind: 'open_session', updated: at(2) })], { rows })).prompt, null);
+  // Sent before it and typed after it (held behind a dialog): this conversation's, and lost if it is not here.
+  assert.equal((await recover(cleared, [command({ ...said, updated: at(130) })])).shown, LOST);
+});
