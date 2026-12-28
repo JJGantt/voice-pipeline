@@ -119,11 +119,12 @@ export async function pushUntilHeard(body, what, { send = push, waits = RETRY_MS
     const r = await send(body);
     if (r) {
       // Healed by the retry, so an occurrence (counted, watched) rather than an incident; the give-up below is the error.
-      if (i) console.warn(`[sessionWatch] ${what} for ${body.session} reached the hub only on try ${i + 1}`);
+      // The session is on the second line: reports are counted by their first, and named there each session counts alone.
+      if (i) console.warn(`[sessionWatch] ${what} reached the hub only on try ${i + 1}\nsession ${body.session}`);
       return r;
     }
     if (i >= waits.length) {
-      console.error(`[sessionWatch] ${what} for ${body.session} never reached the hub (${i + 1} tries)`);
+      console.error(`[sessionWatch] ${what} never reached the hub (${i + 1} tries)\nsession ${body.session}`);
       return null;
     }
     await new Promise((res) => setTimeout(res, waits[i]));

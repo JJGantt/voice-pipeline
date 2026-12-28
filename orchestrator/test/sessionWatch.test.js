@@ -77,12 +77,14 @@ test('a turn end is sent until the hub takes it', async () => {
   console.warn = (m) => logged.warn.push(m);
   console.error = (m) => logged.error.push(m);
   try {
-    const heard = await pushUntilHeard({ session: 's' }, 'turn end',
+    const heard = await pushUntilHeard({ session: 'mac-77' }, 'turn end',
       { send: async () => answers[tries++], waits: [0, 0, 0] });
     assert.deepEqual(heard, {});
   } finally { Object.assign(console, was); }
   assert.equal(tries, 3);
   assert.match(logged.warn.join('\n'), /reached the hub only on try 3/);
+  assert.match(logged.warn[0], /mac-77/);
+  assert.doesNotMatch(logged.warn[0].split('\n')[0], /mac-77/);   // reports are counted by their first line
   assert.deepEqual(logged.error, []);
 });
 
