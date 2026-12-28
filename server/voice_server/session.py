@@ -56,8 +56,11 @@ from endpointing import (  # noqa: E402
 )
 
 
-def _speaker_gated() -> bool:
-    return modes.state.wakefree and voiceid.ready() and enroll.state.left == 0
+def _speaker_gated(by_wake: bool) -> bool:
+    """Whether the capture in progress ends on the speaker's verified presence. Decided by what STARTED it, not
+    by the mode now: the mode can change mid-capture (the governor, the hub), and must not drop a wake-word
+    command as noise or let room audio through unverified."""
+    return not by_wake and voiceid.ready() and enroll.state.left == 0
 
 
 async def connection(ws):
@@ -69,6 +72,17 @@ async def connection(ws):
         return
     log.info("ESP32 connected: %s (device token presented)", peer)
     esp.link.ws = ws
+    try:
+        await _listen(ws, peer)
+    finally:   # a crash in here too: a link left standing would never be reported offline
+        if esp.link.ws is ws:
+            esp.link.ws = None
+            esp.gone()
+        log.info("ESP32 disconnected: %s", peer)
+
+
+async def _listen(ws, peer):
+    """The accepted device's frame loop, until the link ends."""
     esp.back()
     esp.connected()
     led.state.working = False
@@ -141,7 +155,7 @@ async def connection(ws):
                     # finalize it through the normal close path instead of binning it. Only a capture
                     # that never earned the right to be sent is still discarded: speaker-gated audio
                     # that never confirmed you (noise/TV), or one too short to transcribe.
-                    _sg = _speaker_gated()
+                    _sg = _speaker_gated(by_wake)
                     _dur = len(utterance) / 2 / SAMPLE_RATE
                     if (jared_seen or not _sg) and _dur >= MIN_UTTERANCE_S:
                         log.info("capture FLUSHED at %s (%.1fs, %s) — finalizing, not discarding",
@@ -242,12 +256,12 @@ async def connection(ws):
                     utterance.extend(raw)   # post-mute audio is the dictation — never append it
                 now = time.monotonic()
                 elapsed = now - started
-                hang = vid.pause if md.wakefree else config.SILENCE_HANGOVER_S
+                hang = config.SILENCE_HANGOVER_S if by_wake else vid.pause
 
                 # Speaker-gated endpointing for wake-free (when ECAPA + voiceprint are loaded): keep the
                 # capture alive on the speaker's verified presence, not on energy. Falls back to the energy
                 # endpoint for wake-word captures (or before the voiceprint loads).
-                speaker_gated = _speaker_gated()
+                speaker_gated = _speaker_gated(by_wake)
                 close = False
                 reason = ""
                 is_noise = False           # True → never confirmed you (drop without enqueue)
@@ -365,7 +379,7 @@ async def connection(ws):
                             capturing = False
                             utterance = bytearray()
                             continue
-                elif md.wakefree:
+                elif not by_wake:
                     # One ECAPA encode of the whole utterance: off the event loop, like every other encode.
                     sim = await asyncio.to_thread(voiceid.verify, _arr)
                     if sim < vid.thresh:
@@ -455,7 +469,3 @@ async def connection(ws):
         # Every capture that starts ends one of its known ways; this one ended with the link.
         log.error("ESP link dropped %.1fs into a confirmed capture (%s): command lost",
                   len(utterance) / 2 / SAMPLE_RATE, "wake word" if by_wake else "wake-free")
-    if esp.link.ws is ws:
-        esp.link.ws = None
-        esp.gone()
-    log.info("ESP32 disconnected: %s", peer)
