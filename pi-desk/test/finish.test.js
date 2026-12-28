@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { makeFinish, forgetRows, perSession } from '../finish.js';
+import { makeFinish, forgetRows, perSession, settleClaims } from '../finish.js';
 
 const quiet = { log() {}, error() {} };
 const noSleep = async () => {};
@@ -74,4 +74,25 @@ test('work for one session keeps its order, a failure included, and holds up no 
   release();
   await second;
   assert.deepEqual(order, ['b1', 'a1', 'a2']);
+});
+
+async function settle(rows, { inHand = [], ran = {}, refused = [] } = {}) {
+  const got = [];
+  await settleClaims(rows.map((id) => ({ id })), {
+    inHand: (id) => inHand.includes(id), ranAlready: async (c) => ran[c.id] ?? null,
+    refuse: async (c) => { if (refused.includes(c.id)) got.push([c.id, 'refused']); return refused.includes(c.id); },
+    finish: async (id, status) => got.push([id, status]), sendOn: async (c) => got.push([c.id, 'fly']) });
+  return got;
+}
+
+test('an abandoned claim is sent on once, unless its signature is refused', async () => {
+  assert.deepEqual(await settle(['a', 'b'], { refused: ['b'] }), [['a', 'fly'], ['b', 'refused']]);
+});
+
+test('a command that ran is done however old its signature is by the time that can be written', async () => {
+  assert.deepEqual(await settle(['a'], { ran: { a: 'tmux hub-x' }, refused: ['a'] }), [['a', 'done']]);
+});
+
+test('a follow-up still waiting its turn here is not sent to another machine', async () => {
+  assert.deepEqual(await settle(['a', 'b'], { inHand: ['a'] }), [['b', 'fly']]);
 });

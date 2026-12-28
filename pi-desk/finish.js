@@ -72,3 +72,20 @@ export function perSession() {
     return next;
   };
 }
+
+/**
+ * Settle the commands this machine claimed long ago and never finished (`rows`). One still in hand here
+ * (`inHand(id)`: a follow-up waiting its turn behind others held on a dialog) is left to end by itself. One
+ * that ran is finished as done, whatever its signature's age by now: read as too old to run, it would be
+ * answered as refused and kept as work that never happened. The rest are sent on, if they are genuine.
+ */
+export async function settleClaims(rows, { inHand, ranAlready, refuse, finish, sendOn }) {
+  for (const cmd of rows || []) {
+    if (inHand(cmd.id)) continue;
+    const ran = await ranAlready(cmd);
+    if (ran != null) { await finish(cmd.id, 'done', ran, { tries: 1 }); continue; }
+    // Signed like any row this machine acts on: sending it to Fly signs it afresh with this machine's key.
+    if (await refuse(cmd)) continue;
+    await sendOn(cmd);
+  }
+}

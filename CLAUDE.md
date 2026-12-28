@@ -227,6 +227,8 @@ evacuated): a whole machine's sessions arriving at once on a Pi already past its
 board until its 15 s hardware watchdog resets it. Idle sessions are taken first and the ones cut off
 mid-turn last, and a session launched with words is never parked for the next arrival until it has replied
 (3 minutes at most, `pi-desk/arriving.js`): its row reads `working: false` until its first turn starts.
+The same hold covers a follow-up from the moment its command is claimed, because follow-ups run beside launches
+and the idle reaper.
 An idle arrival parked for the next one is normal, and is not reported as failing to come up. Codex sessions and
 ones with nothing mirrored cannot move; they are named in the answer and reported as errors. A Mac
 session Jared opened by hand or typed into at the Mac never moves (`route.js` `staysOnMachine`): it is

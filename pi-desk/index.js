@@ -32,7 +32,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { makeFinish, forgetRows, perSession } from './finish.js';
+import { makeFinish, forgetRows, perSession, settleClaims } from './finish.js';
 // Shared with the Mac orchestrator rather than copied: it only writes ~/.claude.json and has nothing
 // platform-specific in it, and two copies of "which keys make a project entry complete" would drift.
 import { ensureTrusted } from '../orchestrator/src/trust.js';
@@ -225,7 +225,7 @@ async function residentsNow() {
   const byId = new Map((rows || []).map((r) => [r.id, r]));
   return live.map((l) => {
     const row = byId.get(l.name);
-    return { ...l, working: row ? row.working === true || arrivals.holdsWords(l.name, row.reply_at) : true,
+    return { ...l, row, working: row ? row.working === true || arrivals.holdsWords(l.name, row.reply_at) : true,
              lastActivity: (row?.active_at && Date.parse(row.active_at)) || l.created || 0 };
   });
 }
@@ -289,6 +289,10 @@ async function moveAfterTurn(name, tail) {
   } finally { selfMoving.delete(name); }
 }
 
+/** Whether a session judged idle a moment ago has been sent words since, or is in a turn now. */
+const wokenSince = ({ name, pid, agent, row }) => arrivals.holdsWords(name, row?.reply_at)
+  || (!!pid && sessionFor(agent, pid)?.busy === true);
+
 /** Close a session so it can be resumed later, and record that it was parked. */
 async function park(name, extra = {}) {
   arrivals.parked(name);
@@ -309,11 +313,12 @@ async function park(name, extra = {}) {
 async function makeRoom(residents, forWhat) {
   let left = residents.slice();
   for (let why = shortfall(left); why; why = shortfall(left)) {
-    const victim = pickEviction(left);
+    // Read again for each one: parking takes seconds, and a follow-up can have reached one since `residents`.
+    const victim = pickEviction(left.map((r) => (wokenSince(r) ? { ...r, working: true } : r)));
     if (!victim) return why;
     console.log(`[pi-desk] parking ${victim.name} to make room for ${forWhat} (${why})`);
     await park(victim.name);
-    left = left.filter((r) => r !== victim);
+    left = left.filter((r) => r.name !== victim.name);
   }
   return null;
 }
@@ -709,7 +714,7 @@ async function reconcileSessions() {
     // never reaped or evicted, since parking the session would kill that work.
     const bg = await backgroundOf(s, tpath);
     const background = bg.bg_shell || !!bg.bg_agents;
-    residents.push({ name, working: busy, background, bytes: tail.bytes, lastActivity: tail.lastActivity, created, row, tpath });
+    residents.push({ name, working: busy, background, bytes: tail.bytes, lastActivity: tail.lastActivity, created, row, tpath, pid, agent });
 
     // Upsert, not patch-if-known: a session tmux is running that the table never saw must still
     // appear, or "tmux is the source of truth" is not true.
@@ -846,7 +851,7 @@ async function reapIdleSessions(residents) {
     const quiet = (r.lastActivity || 0) < cutoff;
     const old = (r.created || 0) < cutoff;             // never judge a session younger than the cutoff
     const idleMs = Date.now() - (r.lastActivity || r.created || 0);
-    if (r.working || !quiet || !old || (r.background && backgroundHolds(idleMs))) { kept.push(r); continue; }
+    if (r.working || !quiet || !old || (r.background && backgroundHolds(idleMs)) || wokenSince(r)) { kept.push(r); continue; }
     const idleMin = Math.round(idleMs / 60000);
     if (r.background) console.warn(`[pi-desk] reaping ${r.name} with background work still running after ${Math.round(idleMs / 3600000)}h quiet (hung)`);
     console.log(`[pi-desk] reaping ${r.name}: idle ${idleMin}m (limit ${Math.round(IDLE_MAX_S / 60)}m)`);
@@ -1187,7 +1192,7 @@ async function run(cmd) {
     const prompt = await withAttachments((cmd.payload || {}).prompt, cmd.payload);
     if (!prompt) throw new Error('no prompt to send');
     // The hub passes the sender's own message id as `msg` when it has one; the command id otherwise.
-    return typeInto(target, prompt, { cmd: (cmd.payload || {}).msg || cmd.id });
+    return arrivals.typed(target, () => typeInto(target, prompt, { cmd: (cmd.payload || {}).msg || cmd.id }));
   }
 
   // Stop the turn a session is running, as Esc at the keyboard does (sessions.js interruptPane).
@@ -1215,7 +1220,7 @@ async function run(cmd) {
       return `renamed ${target} to ${name}`;
     }
     // The receipt is the `custom-title` record carrying the name, not the command text.
-    await typeInto(target, `/rename ${name}`, { expect: name });
+    await arrivals.typed(target, () => typeInto(target, `/rename ${name}`, { expect: name }), { answered: false });
     return `renamed ${target} to ${name}`;
   }
 
@@ -1247,7 +1252,7 @@ async function run(cmd) {
     const alreadyUp = (await liveSessions()).some((l) => l.name === id && l.alive);
     if (alreadyUp) {
       if (!prompt) return `${id} is already running`;
-      return `${id} was already running — ${await typeInto(id, prompt, { cmd: (cmd.payload || {}).msg || cmd.id })}`;
+      return `${id} was already running — ${await arrivals.typed(id, () => typeInto(id, prompt, { cmd: (cmd.payload || {}).msg || cmd.id }))}`;
     }
     if (!row.claude_session_id) throw new Error(`${id} has no recorded claude session id — cannot resume`);
     const report = (cmd.payload || {}).report === true;
@@ -1572,6 +1577,8 @@ async function execute(cmd) {
   }
 }
 const chained = perSession();
+// Follow-ups claimed and not ended yet, waiting for the ones before them included.
+const inHand = new Set();
 
 let draining = false;
 // A command that lands while a drain is running would not be in the rows that drain already read, and its
@@ -1623,7 +1630,15 @@ async function drain() {
       // dialog, and a stop that waited behind one would arrive after the moment it was for. Follow-ups are
       // chained per session, so two to one session keep their order.
       if (cmd.kind === 'interrupt_session') { execute(cmd); continue; }
-      if (['follow_up', 'rename_session'].includes(cmd.kind)) { chained(String((cmd.payload || {}).session || ''), () => execute(cmd)); continue; }
+      if (['follow_up', 'rename_session'].includes(cmd.kind)) {
+        const session = String((cmd.payload || {}).session || '');
+        inHand.add(cmd.id);
+        // Held from here, not from the first key: the next command of this pass may look for one to park.
+        arrivals.typed(session, () => chained(session, () => execute(cmd)), { answered: false })
+          .catch((e) => console.error(`[pi-desk] ${cmd.id} (${cmd.kind}):`, e.message))
+          .finally(() => inHand.delete(cmd.id));
+        continue;
+      }
       await execute(cmd);
     }
     drainStreak.ok();
@@ -1720,15 +1735,11 @@ async function sweepAbandonedClaims() {
   try {
     const cutoff = new Date(Date.now() - CLAIM_STALE_S * 1000).toISOString();
     const rows = await sb(`desk_commands?status=eq.running&claimed_by=eq.${WORKER}&updated=lt.${cutoff}&select=*`);
-    for (const cmd of rows || []) {
-      // Signed like any row this machine acts on: sending it to Fly signs it afresh with this machine's key.
-      if (await refuseUnsigned(cmd, { claim: async () => true, finish, keep: keepStale })) continue;
-      // It ran: this process says so, or the session it started carries its id (a restart between the
-      // launch and the write). Sent to Fly, the work would happen twice.
-      const ran = await ranAlready(cmd);
-      if (ran != null) { await finish(cmd.id, 'done', ran, { tries: 1 }); continue; }
-      await sendToFly(cmd, `abandoned — claimed by ${WORKER} and never finished`, 'error');
-    }
+    await settleClaims(rows, {
+      inHand: (id) => inHand.has(id), ranAlready, finish,
+      refuse: (cmd) => refuseUnsigned(cmd, { claim: async () => true, finish, keep: keepStale }),
+      sendOn: (cmd) => sendToFly(cmd, `abandoned — claimed by ${WORKER} and never finished`, 'error'),
+    });
     claimSweepStreak.ok();
   } catch (e) { claimSweepStreak.fail(e); }
 }
