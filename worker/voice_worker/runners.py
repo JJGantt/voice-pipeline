@@ -207,6 +207,9 @@ def report_usage(info: dict) -> None:
     threading.Thread(target=_go, name="usage-report", daemon=True).start()
 
 
+CLOSE_TIMEOUT_S = 15.0   # how long a recycle waits for the old client to close before moving on
+
+
 GATED_REASON = "That tool is not available to this assistant."
 
 
@@ -364,34 +367,36 @@ class SdkRunner:
         log(f"sdk runner: warm client up ({self.model}{' @' + self.effort if self.effort else ''}"
             f"{', credits' if self.credits else ''}{', fast' if self.fast else ''})")
 
-    async def _teardown(self):
-        if self._client is not None:
-            try:
-                await self._client.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
-            self._client = None
+    def _drop(self, timeout_s: float = CLOSE_TIMEOUT_S) -> None:
+        """Let go of the warm client and close it. It leaves the runner before the close starts: a close that
+        outlives `timeout_s` finishes later, and must find nothing of the client connected after it."""
+        client, self._client = self._client, None
+        if client is not None:
+            asyncio.run_coroutine_threadsafe(client.disconnect(), self._loop).result(timeout=timeout_s)
 
     async def _turn(self, prompt, on_event):
+        self.limit_hit = False   # before connecting: a connect that fails says nothing about the limit
         await self._ensure()
+        # This turn's client for its whole length. Read from the runner again after a recycle, it would be the
+        # next turn's client, and this turn's words would run there.
+        client = self._client
         from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock, ResultMessage, RateLimitEvent
         # `/clear` is what makes this turn a fresh conversation; the `session_id` passed to query() is
         # only a label and starts nothing. Without it every turn appends to one conversation that also
         # re-receives the whole day as `ctx`, so it grows quadratically: ~977k tokens after 112 turns,
         # when auto-compaction stalled a turn for 90s and every command queued behind it. ~0.2s.
         if self._used:
-            await self._client.query("/clear")
-            async for _ in self._client.receive_response():
+            await client.query("/clear")
+            async for _ in client.receive_response():
                 pass
         self._used = True
-        self.limit_hit = False
         # Where the turn's time goes (voice_requests.timing): sent, the first output of any kind (thinking,
         # text or a tool call), the result, and the API's own account of tokens and cache.
         timing = {"run_sent": now_iso()}
-        await self._client.query(prompt, session_id=uuid.uuid4().hex)
+        await client.query(prompt, session_id=uuid.uuid4().hex)
         chunks, result_text, ok, raw_error = [], "", True, None
         used_tools = False
-        async for msg in self._client.receive_response():
+        async for msg in client.receive_response():
             if isinstance(msg, AssistantMessage) and "first_output" not in timing:
                 timing["first_output"] = now_iso()
             if isinstance(msg, AssistantMessage):
@@ -429,18 +434,16 @@ class SdkRunner:
         if self._client is None or self._loop is None:
             return
         try:
-            asyncio.run_coroutine_threadsafe(self._teardown(), self._loop).result(timeout=15)
+            self._drop()
         except Exception as e:  # noqa: BLE001
-            log_error(f"sdk close failed: {e}")
+            log_error(f"sdk close failed: {e!r}")
 
     def _recycle(self):
         """Drop the warm client and connect a fresh one in the background, before the next turn needs it."""
         try:
-            asyncio.run_coroutine_threadsafe(self._teardown(), self._loop).result(timeout=15)
+            self._drop()
         except Exception as e:  # noqa: BLE001
-            # The old client is still set, so warm() below connects nothing and the next turn gets it back.
-            log_error(f"sdk recycle: the old client did not close ({e}); dropping it")
-            self._client = None
+            log_error(f"sdk recycle: the old client did not close ({e!r}); dropped it")
         threading.Thread(target=self.warm, name="sdk-warm", daemon=True).start()
 
     def _held_attempt(self, transcript, on_event) -> dict:
@@ -452,12 +455,15 @@ class SdkRunner:
     def _attempt(self, transcript, on_event) -> dict:
         """One turn on the warm client. `used_tools` reports whether it acted before failing; a crash
         hides that, so it reports True — the conservative answer, since it only suppresses a retry."""
+        fut = asyncio.run_coroutine_threadsafe(self._turn(transcript, on_event), self._loop)
         try:
-            fut = asyncio.run_coroutine_threadsafe(self._turn(transcript, on_event), self._loop)
             return fut.result(timeout=CLAUDE_TIMEOUT_S + 30)
         except Exception as e:  # noqa: BLE001 — never wedge the worker
+            timed_out = not fut.done()   # our own wait ran out, as opposed to a timeout raised by the turn
+            fut.cancel()   # a turn given up on must not carry on behind the next one
             return {"session_id": None, "text": "", "result": "", "ok": False, "used_tools": True,
-                    "raw_error": f"sdk run failed: {e}"}
+                    "raw_error": f"claude timed out after {CLAUDE_TIMEOUT_S + 30:.0f}s" if timed_out
+                    else f"sdk run failed: {e}"}
 
     def run(self, transcript, on_event=None, manual=False, read_dir=None, hold=None) -> dict:
         """`manual` says the turn was started by a press (is_manual), which is what the fence reads for the
