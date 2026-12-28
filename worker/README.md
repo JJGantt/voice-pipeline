@@ -64,6 +64,8 @@ routed once it gets here is `../docs/ROUTING.md`.
    - Read the `voice_focus` singleton. `focus == 'hub'` runs here; any other value
      names a live Mac session, and the transcript is injected into that session's
      pty through the orchestrator (`ORCH_URL`) instead of running a fresh turn.
+     Refused or unreachable, it goes to the next worker; sent with no answer back,
+     it may already be typed there, so it ends as a reported error instead.
    - Manage the hub session (resume vs. fresh — see the reset rule below).
    - Run the turn, parse `stream-json`, capture the `session_id` and the final text.
    - Write the user and assistant turns to `voice_messages` and mark the request
@@ -316,7 +318,8 @@ What the classes mean:
 ## Tests
 
 `tests/` covers what is costly to break: claiming and failover priority, recording-window dedupe and
-orphan and lease recovery, the read marker that files an answer in the inbox, and the press-provenance gate with the routing it decides. They run the real worker
+orphan and lease recovery, the read marker that files an answer in the inbox, the press-provenance gate with the routing it decides, the warm
+client's recycle after a failed turn, the always-on governor, and the calls out to the hub, the light and the focused session. They run the real worker
 against an in-memory PostgREST (`tests/fakes.py`) and a stand-in `claude` CLI, so nothing reaches
 Supabase or Claude. From the repo root:
 
