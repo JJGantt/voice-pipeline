@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { closeProcess } from './exit.js';
 
 const execFileP = promisify(execFile);
 // In the home folder, never tmux's default /private/tmp/tmux-<uid>: that folder has been deleted while the
@@ -159,18 +160,15 @@ export const keysTmux = (name, ...keys) => tmux(['send-keys', '-t', `=${name}:`,
 export const screenTmux = (name) => tmux(['capture-pane', '-p', '-t', `=${name}:`]);
 
 /**
- * End the session: `/exit` first, which flushes the transcript, then `pidOnTty`'s process is
- * terminated if it ignored that, then the tmux session goes.
+ * End the session: `/exit` first, which flushes the transcript, then SIGTERM if the process `pid` ignored
+ * that, then the tmux session goes. Resolves once the process has exited; throws if it will not.
  */
-export async function closeTmux(name, tty, pidOnTty) {
-  await tmux(['send-keys', '-t', `=${name}:`, '/exit', 'Enter'])
-    .catch((e) => console.warn('[tmux] /exit into %s failed, falling back to SIGTERM:', name, e.message));
-  await new Promise((r) => setTimeout(r, 3000));
-  const pid = await pidOnTty(tty);
-  if (pid) {
-    try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
-    await new Promise((r) => setTimeout(r, 1500));
-  }
+export async function closeTmux(name, pid) {
+  await closeProcess(pid, {
+    ask: () => tmux(['send-keys', '-t', `=${name}:`, '/exit', 'Enter'])
+      .catch((e) => console.warn('[tmux] /exit into %s failed, falling back to SIGTERM:', name, e.message)),
+    last: () => killTmux(name),
+  });
   await killTmux(name);
 }
 

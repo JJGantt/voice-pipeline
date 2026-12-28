@@ -22,6 +22,7 @@ import { findSessionFile } from './sessions.js';
 import { typeable } from './handoff.js';
 import { claudeBinFor, claudeBinForSession } from './incident.js';
 import { sessionModel } from './route.js';
+import { closeProcess } from './exit.js';
 import { tmuxNameForTty, runInTmux, sendToTmux, closeTmux, killTmux, keysTmux, screenTmux } from './tmux.js';
 
 // Every loop over Terminal's windows reads each window's tabs through this, inside the loop over `w`,
@@ -158,19 +159,21 @@ export async function closeTabForTty(tty) {
   if (!tty) return false;
   const headless = await tmuxNameForTty(tty);
   if (headless) {
-    if (!(await claudePidOnTty(tty))) { await killTmux(headless); return false; }
-    await closeTmux(headless, tty, claudePidOnTty);
+    const pid = await claudePidOnTty(tty);
+    if (!pid) { await killTmux(headless); return false; }
+    await closeTmux(headless, pid);
     return true;
   }
   const running = await osascript(
     'tell application "System Events" to (exists process "Terminal")'
   );
   if (running !== 'true') return false;
-  if (!(await claudePidOnTty(tty))) return false;   // nothing running there
+  const pid = await claudePidOnTty(tty);
+  if (!pid) return false;   // nothing running there
 
   // `/exit` is Claude Code's own way out (and Codex's): it flushes the transcript and leaves the repo
   // alone. A signal would do neither, which is why it is only the fallback.
-  await osascript(
+  await closeProcess(pid, { ask: () => osascript(
     `tell application "Terminal"
        repeat with w in windows
          ${TABS_OF_W}
@@ -179,14 +182,7 @@ export async function closeTabForTty(tty) {
          end repeat
        end repeat
      end tell`
-  ).catch((e) => console.warn('[applescript] /exit into %s failed, falling back to SIGTERM:', tty, e.message));
-  await new Promise((r) => setTimeout(r, 3000));
-
-  const pid = await claudePidOnTty(tty);
-  if (pid) {
-    try { process.kill(pid, 'SIGTERM'); } catch { /* already gone */ }
-    await new Promise((r) => setTimeout(r, 1500));
-  }
+  ).catch((e) => console.warn('[applescript] /exit into %s failed, falling back to SIGTERM:', tty, e.message)) });
   // Only when nothing else is in that window.
   await osascript(
     `tell application "Terminal"
