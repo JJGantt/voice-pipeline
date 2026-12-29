@@ -251,7 +251,9 @@ async function closeAfterTurn(name, tail) {
     if (!row || row.status !== 'resident' || !row.close_after_turn) return false;
     const at = (t) => (t ? Date.parse(t) : 0);
     if (!tail?.replyAt || at(tail.replyAt) <= at(row.close_after_turn)) return false;
-    if (row.pid && sessionFor(row.agent, row.pid)?.busy) return false;   // still writing; the next turn end or tick closes it
+    // Still writing, or its background agents are still running (closing kills them): the next turn end or tick closes it.
+    const rec = row.pid ? sessionFor(row.agent, row.pid) : null;
+    if (rec?.busy || rec?.agentsOnly) return false;
     // The whole conversation goes up first, so it can be resumed on either machine. A Codex rollout is
     // not mirrored: it is resumed only where it ran.
     let mirror = {};
@@ -280,7 +282,8 @@ async function moveAfterTurn(name, tail) {
   selfMoving.add(name);
   try {
     const row = (await sb(`desk_sessions?id=eq.${encodeURIComponent(name)}&select=*`))?.[0];
-    const move = dueMove(row, tail, row?.pid ? sessionOf(row.pid)?.busy === true : false);
+    const rec = row?.pid ? sessionOf(row.pid) : null;
+    const move = dueMove(row, tail, rec?.busy === true || !!rec?.agentsOnly);
     if (!move) return;
     // Queued before the stamp is cleared: the stamp is the only record of the move, so one cleared first is
     // lost for good when the queueing fails. Remembered, so a failed clearing does not queue it twice.

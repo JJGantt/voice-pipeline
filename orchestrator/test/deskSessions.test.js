@@ -412,7 +412,8 @@ test('it is not closed before the turn it asked in has replied', async () => {
   assert.equal(m.db.get(s.row.id).status, 'resident');
 });
 
-for (const [what, state] of [['started another turn', { busy: true }], ['is stopped on a dialog', { busy: null, waiting: 'permission prompt' }]]) {
+for (const [what, state] of [['started another turn', { busy: true }], ['is stopped on a dialog', { busy: null, waiting: 'permission prompt' }],
+                             ['still has a background agent running', { busy: false, agentsOnly: true }]]) {
   test(`a session that asked to close or move and since ${what} is left alone`, async () => {
     const a = session({ replied: 5, row: { close_after_turn: ago(20) } });
     const b = session({ replied: 5, row: { move_after_turn: { to: 'fly', at: ago(20) } } });

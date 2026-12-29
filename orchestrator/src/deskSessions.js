@@ -498,10 +498,11 @@ async function closeAfterTurn(id, tail, io) {
     const row = await io.deskSession(id);
     if (!row || row.status !== 'resident' || !row.close_after_turn) return false;
     if (!tail?.replyAt || ms(tail.replyAt) <= ms(row.close_after_turn)) return false;
-    // In another turn, or stopped on a dialog in one: the next turn end or tick closes it.
+    // In another turn, stopped on a dialog in one, or with agents of its own still running (closing kills
+    // them): the next turn end or tick closes it.
     const inTurn = () => {
       const rec = row.pid ? (row.agent === 'codex' ? io.codexSessionOf(row.pid) : io.sessionOf(row.pid)) : null;
-      return !!(rec?.busy || rec?.waiting);
+      return !!(rec?.busy || rec?.agentsOnly || rec?.waiting);
     };
     if (inTurn()) return false;
     const patch = { status: row.claude_session_id ? 'evicted' : 'ended', ended: new Date().toISOString(),
@@ -535,7 +536,7 @@ async function moveAfterTurn(id, tail, io) {
   try {
     const row = await io.deskSession(id);
     const rec = row?.pid ? io.sessionOf(row.pid) : null;
-    const move = dueMove(row, tail, rec?.busy === true || !!rec?.waiting);
+    const move = dueMove(row, tail, rec?.busy === true || !!rec?.agentsOnly || !!rec?.waiting);
     if (!move) return false;
     // Queued before the stamp is cleared: the stamp is the only record of the move, so one cleared first is
     // lost for good when the queueing fails.

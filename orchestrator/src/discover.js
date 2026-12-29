@@ -20,7 +20,7 @@ import { promisify } from 'node:util';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { projectDir } from './transcripts.js';
+import { projectDir, readTail } from './transcripts.js';
 
 const exec = promisify(execFile);
 const SESSIONS_DIR = process.env.CLAUDE_SESSIONS_DIR || path.join(os.homedir(), '.claude', 'sessions');
@@ -86,6 +86,48 @@ function reportOddRecord(pid, d) {
   console.error(`[discover] Claude Code's session record is not in the form this reads: ${wrong.join(', ')}`);
 }
 
+// The last look at each busy conversation's transcript, reused while the file has not grown.
+const turnReads = new Map();
+function lastTurn(transcriptPath) {
+  let size;
+  try { size = fs.statSync(transcriptPath).size; }
+  catch (e) { if (e.code !== 'ENOENT') console.warn('[discover] stat of %s:', transcriptPath, e.message); return null; }
+  const hit = turnReads.get(transcriptPath);
+  if (hit?.size === size) return hit;
+  const { working, replyAt } = readTail(transcriptPath);
+  const read = { size, over: !working && !!replyAt, endedAt: Date.parse(replyAt) || 0 };
+  if (turnReads.size > 200) turnReads.clear();
+  turnReads.set(transcriptPath, read);
+  return read;
+}
+
+/**
+ * Whether a record saying `busy` is only its background agents working. Claude Code 2.1.358 leaves the
+ * record `busy` from the turn that started an agent until the agent ends, across every turn finished in
+ * between. Read as a turn in flight, that hides the agents on every surface (they are drawn once the turn
+ * is over) and shows a finished session as working. The transcript says whether the turn is over: it
+ * decides here only on a finished turn with nothing after it, so an unreadable one stays busy.
+ *
+ * `busy` that long after a finished turn with no agent to explain it is Claude Code using the word for
+ * something else this does not know, and is reported once per turn.
+ */
+const BUSY_UNEXPLAINED_MS = 10 * 60 * 1000;
+const unexplained = new Map();   // transcript -> the end of the turn already reported
+function busyForAgents(d, transcriptPath) {
+  const agents = backgroundAgents(transcriptPath, d.startedAt).length > 0;
+  const settled = Date.now() - (d.statusUpdatedAt || Date.now()) >= BUSY_UNEXPLAINED_MS;
+  if (!agents && !settled) return false;
+  const turn = lastTurn(transcriptPath);
+  if (!turn?.over) return false;
+  if (agents) return true;
+  if (Date.now() - turn.endedAt >= BUSY_UNEXPLAINED_MS && unexplained.get(transcriptPath) !== turn.endedAt) {
+    unexplained.set(transcriptPath, turn.endedAt);
+    console.error(`[discover] Claude Code's record says busy long after the turn ended, with no background agent running\n`
+      + `${d.sessionId}: turn ended ${new Date(turn.endedAt).toISOString()}, busy since ${new Date(d.statusUpdatedAt).toISOString()}, Claude Code ${d.version}`);
+  }
+  return false;
+}
+
 export function sessionOf(pid) {
   // No file: not a Claude Code process, or one that has not written its record yet (it does within
   // a second of starting, so the next look finds it).
@@ -93,21 +135,26 @@ export function sessionOf(pid) {
   if (d && typeof d.parkedJobId === 'string') d = jobRecord(d.parkedJobId) || d;
   if (d) reportOddRecord(String(pid), d);
   if (!d || typeof d.sessionId !== 'string' || typeof d.cwd !== 'string') return null;
+  const transcriptPath = path.join(projectDir(d.cwd), `${d.sessionId}.jsonl`);
+  const agentsOnly = d.status === 'busy' && busyForAgents(d, transcriptPath);
   return {
     claudeId: d.sessionId, cwd: d.cwd,
-    transcriptPath: path.join(projectDir(d.cwd), `${d.sessionId}.jsonl`),
+    transcriptPath,
     repo: d.cwd === os.homedir() ? 'root' : path.basename(d.cwd),
     // Whether a turn is in flight, and when that last changed — which is the last turn boundary. From
     // the process itself, so a turn long enough to push its own prompt out of the window readTail
     // reads is still reported as working, and as active from when it began. Null when not recorded.
-    busy: d.status === 'busy' ? true : d.status === 'idle' ? false : null,
+    // `busy` with the turn over and a background agent running is not a turn (busyForAgents).
+    busy: d.status === 'busy' ? !agentsOnly : d.status === 'idle' ? false : null,
+    // Between turns, with background agents of its own still running: closing the process would kill them.
+    agentsOnly,
     statusAt: Number.isFinite(d.statusUpdatedAt) ? new Date(d.statusUpdatedAt).toISOString() : null,
     // What it is blocked on ('permission prompt'), or null. Typing into it then is not a message: the
     // keys go to the dialog, and a return there answers it.
     waiting: d.status === 'waiting' ? (d.waitingFor || 'input') : null,
     // A background shell still running while no turn is (`run_in_background`, or a command moved to the
     // background on its timeout). Claude Code writes `shell` in place of `idle` for exactly that and for
-    // nothing else; a background AGENT leaves it `idle`, which is what backgroundAgents() is for.
+    // nothing else; background AGENTS are read by backgroundAgents().
     shell: d.status === 'shell',
     // When this process started: anything a background agent left behind before it cannot be running in it.
     recordStartedAt: Number.isFinite(d.startedAt) ? d.startedAt : null,
