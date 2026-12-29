@@ -147,6 +147,13 @@ waiting for a background command (`bg_shell` or `bg_agents` on its row) is resum
 to fit the next arrival, and the command it waited for was on the machine that stopped: nothing wakes it
 (each is named in one error, `lostBackgroundReport`). Seen 2026-12-27: eight of the nine sessions moved off
 the Mac at 14:55 were in this state.
+A move for memory does the same to one session (`onHeavy` in `pi-desk/index.js`: only a mid-turn session gets
+the marker). Seen 2026-12-28 20:34, incident 2910: an incident session ended its turn waiting on `tsc` and a test
+run, those commands held 382 MB against the Pi's 300, and it landed on the Mac idle with its edits uncommitted
+in the Pi's checkout until another session messaged it. `moved-session.txt`'s between-turns note also tells such a
+session that it was waiting for Jared, which is wrong here. Proposed: for a memory move or a transfer (one
+session), restart it with the marker and a note naming the lost command and where uncommitted edits are; for
+an evacuation (many at once), keep reporting only.
 Options: resume each with a note that its background command is gone (each costs a turn over its whole
 context, and all but one or two land on Fly), or leave it parked and report it by name. Jared's to choose.
 
