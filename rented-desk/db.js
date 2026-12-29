@@ -9,6 +9,7 @@ export function database(env, { create = createClient, log = console, now = Date
   const sb = create(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY,
     { auth: { persistSession: false, autoRefreshToken: false }, realtime: { transport: WebSocket } });
   let at = 0, signing = null, channel = null;
+  let upAt = 0, downAt = 0;     // when the bell last came up, and went down (0 while it is up)
 
   async function signIn() {
     if (now() - at < SIGNED_IN_FOR_MS) return;
@@ -49,8 +50,18 @@ export function database(env, { create = createClient, log = console, now = Date
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'rented_desk_bell' }, (m) => onBell(m.new?.command_id))
         .subscribe((state, err) => {
           if (channel !== mine) return;     // one that was replaced
-          if (state !== 'SUBSCRIBED') log.warn(`[rented-desk] bell: ${state}${err ? ` ${err.message}` : ''}`);
-          onState(state === 'SUBSCRIBED');
+          const up = state === 'SUBSCRIBED';
+          // Supabase drops a socket now and then and the library joins again by itself: the drop is the occurrence,
+          // and the line for its return says how long nothing rang.
+          if (!up) {
+            log.warn(`[rented-desk] bell: ${state}${err ? ` ${err.message}` : ''}`);
+            downAt ||= now();
+          } else {
+            if (downAt) log.log(`[rented-desk] ${new Date(now()).toISOString()} bell: back after ${((now() - downAt) / 1e3).toFixed(1)} s${upAt ? `; it had held ${Math.round((downAt - upAt) / 1e3)} s` : ''}`);
+            downAt = 0;
+            upAt = now();
+          }
+          onState(up);
         });
       channel = mine;
     },

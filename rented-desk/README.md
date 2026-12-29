@@ -46,6 +46,10 @@ elsewhere would run it with the other machine's access, so the database refuses 
 
 Errors go to the ops responder as `mac-rented` / `rented-desk`, which beats from the loop.
 
+Supabase drops the bell's socket now and then (code 1006). The client library joins again by itself, usually within
+seconds: the drop is an occurrence, and the log line `bell: back after N s` is its end. While it is down the host
+claims every 30 s instead of every 5 minutes, so a command waits at most about that long.
+
 Its beat is the `rented-desk` row of `worker_presence`, with `info.login_expires_at` as pi-desk's has it. Sessions read
 `~/CLAUDE.md` and `~/.claude/CLAUDE.md`, which `send-config.sh` puts there from claude-config's `shared/` and `rented/` alone.
 
