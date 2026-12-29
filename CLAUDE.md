@@ -429,7 +429,8 @@ sessions nothing can name any more.
 Claude Code's per-conversation scratch directories (`/tmp/claude-<uid>/<project>/<id>/`) go the moment
 their conversation stops running (`pi-desk/scratch.js`): on the Pi `/tmp` is RAM, an idle tmpfs page
 lands in zram swap, and swap over `MAX_SWAP_PCT` sends every new launch to another machine. A parked session resumes
-with an empty scratch directory.
+with an empty scratch directory. The scratchpad proper (`/tmp/claude-<uid>/s/<number>/`) names no conversation, so the
+same sweep takes it once nothing has written to it for 6 hours and no process has it open.
 
 Dead letters are deliberately exempt: an unretried one holds words the user may still want, and a
 retried or dismissed one is a decision worth keeping.
