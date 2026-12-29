@@ -118,6 +118,13 @@ test('a session on the Mac\'s screen that he opened or typed into is never parke
   assert.equal(await s.reap(), false);
 });
 
+test('an incident he types into at the Mac goes on his own session list; any other session is not marked', async () => {
+  const inc = await kept({ under: '-zsh', prompts: ['words from the keyboard'], row: { label: 'Incident: mac/x: broke' } });
+  assert.ok(inc.db.surfaced_at);
+  const own = await kept({ under: '-zsh', prompts: ['words from the keyboard'], row: { label: 'Add bagels' } });
+  assert.equal(own.db.surfaced_at, undefined);
+});
+
 test('a session on the screen that only ever got words sent by this process is parked', async () => {
   await parked({ under: '-zsh', prompts: ['do the job\nin detail'], row: { remote_inputs: ['do the job'] } });
 });

@@ -26,6 +26,7 @@ import { patchDeskSession, patchDeskSessionIf } from './supabase.js';
 import { closeTabForTty } from './applescript.js';
 import { codexPrompt, codexSessionOf } from './codex.js';
 import { backgroundOf, backgroundHolds, sessionOf } from './discover.js';
+import { isIncident } from './incident.js';
 
 const exec = promisify(execFile);
 
@@ -211,7 +212,8 @@ export async function reapIdle(row, proc, transcriptBytes, io = real) {
     if (touched) {
       touchedIds.add(row.id);
       row.touched_at = touched;
-      await io.patchDeskSession(row.id, { touched_at: touched });
+      // An incident he answers is listed among his own sessions (data-layer 00424).
+      await io.patchDeskSession(row.id, { touched_at: touched, ...(isIncident(row.label) ? { surfaced_at: touched } : {}) });
       console.log(`[idle] ${row.id} was typed into at the Mac — kept until he closes it`);
       return false;
     }
