@@ -24,6 +24,7 @@ import { startRepos } from './repos.js';
 import { startCommands } from './commands.js';
 import { startDeskSessions } from './deskSessions.js';
 import { startLive } from './live.js';
+import { reportNote, restartIfStuck } from './stuck.js';
 import { trimLog } from './sweepFiles.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,7 +37,8 @@ ops.install({ machine: 'mac', service: 'orchestrator' });
 setInterval(() => ops.beat(60), 60e3);
 ops.beat(60);
 // The 5s liveness beat the responder reads to move this Mac's sessions when it stops answering (live.js).
-startLive('mac');
+reportNote();
+startLive('mac', { onStuck: restartIfStuck });
 // Its own launchd logs, which nothing else rotates.
 for (const f of ['err', 'out']) trimLog(path.join(os.homedir(), 'Library', 'Logs', `voice-orchestrator.${f}.log`));
 

@@ -26,6 +26,7 @@ import { upsertRepos, pruneRepos, heartbeatDesk } from './supabase.js';
 import { loginExpiresAt } from './login.js';
 import { noteBeat } from './missed.js';
 import { createDnsHeal } from './dnsheal.js';
+import { leaveNote } from './stuck.js';
 
 
 const execFileP = promisify(execFile);
@@ -152,6 +153,8 @@ async function beat() {
     healDns(new URL(config.SUPABASE_URL).hostname, e.cause?.code);   // reports for itself, never throws
     if (Date.now() - failingSince >= config.PRESENCE_FAIL_EXIT_MS) {
       console.error(`[repos] presence failing since ${new Date(failingSince).toISOString()} — exiting for launchd to restart`);
+      // The line above goes out on requests that are failing, from a process about to die, so the next one reports it.
+      leaveNote('presence failed for 5 minutes', `since ${new Date(failingSince).toISOString()}: ${e.message}${cause}`);
       // Not process.exit: in this state it can block forever in libuv's threadpool cleanup (main thread
       // in uv__threadpool_cleanup → uv_thread_join on an idle worker), leaving a live, silent process
       // launchd never restarts. SIGKILL cannot hang; stderr to a file is already written synchronously.

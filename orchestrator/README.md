@@ -68,6 +68,20 @@ cached …`; not repaired is an error, tried again after 5 minutes. Only Supabas
 reset clears every name. By hand: `/Applications/Tailscale.app/Contents/MacOS/Tailscale set
 --accept-dns=false`, then `=true`.
 
+## A process that cannot reach any host by name (`src/stuck.js`)
+
+The orchestrator can stop connecting to every host by name while a literal IP still answers it and every other
+process on the Mac connects at once. Only a restart clears it. Why Node gets there is not known. Seen once with
+its threads sampled (2026-12-30, Node 22.13.0): all four libuv workers idle, no socket being opened, and
+requests ending at undici's own 10 s limit, which fits a name lookup that never returns.
+
+After three `/live` beats in a row fail while the internet answers, a fresh `curl` tries the same host. If it gets
+through, this process is the one at fault: it times each step by itself (system lookup, DNS server, file read,
+connect), samples its threads to `~/Library/Logs/voice-orchestrator.stuck.sample.txt`, leaves a note in
+`~/.local/state/voice-orchestrator/stuck.json` and kills itself for launchd to restart. The new process reports the
+note as the occurrence `[stuck] … ; restarted`. Stuck again within 10 minutes is an error and no restart; the
+5-minute presence limit (`PRESENCE_FAIL_EXIT_MS`) stands behind it, and leaves the same note.
+
 ## HTTP / WS contract
 
 Server binds `0.0.0.0:PORT` so the Pi can reach it over LAN/Tailscale.
