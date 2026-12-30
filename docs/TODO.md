@@ -245,12 +245,6 @@ Waits that could come off the path, none built:
 - No tests: `transcribe.py`, `voiceid.py`'s model code, enrollment, `led.py`'s timers, `esp.py`; `wakefree.py`,
   the listener, pi-audio and the firmware.
 
-## fly-desk: deploy with no session running there
-
-`jared-desk-fly` runs its image's copy of `orchestrator/src/realtime.js`, without the second join after a drop
-(`RENEW_MS`). `fly-desk/deploy.sh` restarts the machine and cuts every session on it, so run it from the Pi or the
-Mac once `get_sessions` shows none working on the Fly machine. Remove this section then.
-
 ## rented-desk: before `app_settings.rented_desk` leaves `off`
 
 1. **A decision.** The Claude login there is the account's own, and a session has Bash and WebFetch and can
