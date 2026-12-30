@@ -24,6 +24,7 @@
 //   - it has no target AND the Mac's presence is stale   (nobody else is going to take it)
 // The staleness check is what makes this a fallback rather than a race: while the Mac is awake and
 // beating, untargeted commands are left alone.
+import '../orchestrator/src/connect.js';   // before anything connects
 import { isHusk, alreadyGone } from './husk.js';
 import { makeArrivals, evacuationOrder } from './arriving.js';
 import { spawn, execFile, execFileSync } from 'node:child_process';

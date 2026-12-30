@@ -125,6 +125,30 @@ test('a line still being written with no newline yet uploads nothing', async () 
   } finally { s.restore(); }
 });
 
+test('an upload the network cut says why on a second line, and the next one sends the same bytes', async () => {
+  const s = stubStorage();
+  try {
+    const f = tmpFile('{"a":1}\n');
+    const stub = globalThis.fetch;
+    const cut = (cause) => { globalThis.fetch = async (url, init) => {
+      if (/\.part$/.test(String(url))) throw Object.assign(new TypeError('fetch failed'), { cause });
+      return stub(url, init);
+    }; };
+    cut(Object.assign(new Error('read ETIMEDOUT'), { code: 'ETIMEDOUT' }));
+    await assert.rejects(mirrorUp('conv-cut', f, 0), (e) => {
+      const [first, detail] = e.message.split('\n');
+      assert.equal(first, 'fetch failed');   // what the responder's watch is keyed on
+      assert.match(detail, /^mirror compact: cause ETIMEDOUT read ETIMEDOUT; 8 bytes, after \d+ ms$/);
+      return true;
+    });
+    cut(undefined);
+    await assert.rejects(mirrorUp('conv-cut', f, 0), /\nmirror compact: cause none given; 8 bytes/);
+    globalThis.fetch = stub;
+    assert.equal(await mirrorUp('conv-cut', f, 0), 8);
+    assert.equal(s.parts.get(0).toString(), '{"a":1}\n');
+  } finally { s.restore(); }
+});
+
 test('two uploads from the same stale offset do not overlap: the second starts where the first ended', async () => {
   const s = stubStorage();
   try {

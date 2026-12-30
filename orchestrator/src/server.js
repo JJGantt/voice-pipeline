@@ -10,6 +10,7 @@
 // Background loops: focus watcher (voice_focus id=1) + session registry + desk control
 // (publish ~/repos to Supabase, drain the hub's launch queue) + desk session reconcile (is each
 // dispatched session still up, and what did it last say).
+import './connect.js';   // before anything connects
 import http from 'node:http';
 import { createRequire } from 'node:module';
 import { WebSocketServer } from 'ws';

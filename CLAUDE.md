@@ -220,7 +220,9 @@ pi-desk on the Pi and the Mac orchestrator POST `https://ops-responder.fly.dev/l
 (`orchestrator/src/live.js`, `OPS_TOKEN` from the environment or `~/.config/ops/env`). A sleeping Mac
 stops beating, which is correct: its sessions are frozen too. A beat that fails while the machine is awake is a counted
 occurrence sorted by where it failed (`network down`: the machine's own network, the awake twin of a closed
-lid; `responder unreachable`; `answered <status>`), with the cause on a second line of the warning. The responder declares a machine down after
+lid; `responder unreachable`; `answered <status>`), with the cause and the machine's load on a second line of the warning. Both
+hosts import `orchestrator/src/connect.js`, which gives each address of a host 2.5 s to connect: at Node's default of 250 ms, one
+slow connect to a Fly host moves on to its IPv6 address, which home has no route to, and fails as `fetch failed`, `ETIMEDOUT`. The responder declares a machine down after
 15s of silence and writes an `evacuate` command (`{machine}`) for Fly, or for the other home machine when
 it is live. The consumer that takes it claims every resident session of that machine's worker by marking
 its row `transferred` (conditional on it still being resident, so only one machine wins each), resumes
@@ -441,7 +443,9 @@ A session is an append-only transcript plus a working directory, so handing one 
 file and resuming it. Both consumers mirror every transcript to the `transcripts` storage bucket AS IT
 IS WRITTEN (`mirror.js`): the transcript watcher (`sessionWatch.js` `onAppend`) uploads at most every
 3s while a session writes, so a session can be moved mid-turn, from its first prompt on, losing at most
-those seconds. The reconcile tick's mirror at the end of a turn is the net under it. Only the delta goes
+those seconds. The reconcile tick's mirror at the end of a turn is the net under it. A request that dies on the
+network says why on the second line of its error (the socket's error, the bytes, how long it ran), which the
+responder keeps without it changing the watch the first line is counted under. Only the delta goes
 up — one transcript here is 16MB and a turn adds tens of KB — as `<claude_session_id>/<offset>.part`, and
 `desk_sessions.mirror_offset` is how much is already there. `mirrorUp` uploads whole lines only (a record
 half-written at the moment of the read goes up whole next time), and uploads one at a time per

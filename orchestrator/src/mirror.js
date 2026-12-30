@@ -185,12 +185,26 @@ export async function cuts(src, from, end, cap = maxPart()) {
   return out;
 }
 
+// `fetch failed` says nothing by itself: undici puts the socket's own error in `cause`. This adds it, with the
+// request, its size and how long it ran, on a SECOND line: the ops reporter fingerprints a warning by its
+// first line, so the detail reaches the responder without splitting the count or missing its watch.
+async function send(what, url, init = {}, bytes = 0) {
+  const t0 = Date.now();
+  try { return await fetch(url, init); }
+  catch (e) {
+    const c = e.cause;
+    const why = c ? [c.code, c.message].filter(Boolean).join(' ') || String(c) : 'none given';
+    e.message += `\n${what}: cause ${why}; ${bytes} bytes, after ${Date.now() - t0} ms`;
+    throw e;
+  }
+}
+
 async function putPart(claudeId, offset, body, what) {
-  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${claudeId}/${partName(offset)}`, {
+  const res = await send(what, `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${claudeId}/${partName(offset)}`, {
     method: 'POST',
     headers: auth({ 'Content-Type': 'application/x-ndjson', 'x-upsert': 'true' }),
     body,
-  });
+  }, body.length);
   if (!res.ok) throw new Error(`${what} ${res.status}: ${(await res.text()).slice(0, 160)}`);
 }
 
@@ -281,7 +295,7 @@ async function replaceParts(claudeId, src, end, { force = false } = {}) {
   const keep = new Set(plan.map((c) => partName(c.at)));
   const stale = [...have.keys()].filter((n) => !keep.has(n));
   if (stale.length) {
-    const del = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}`, {
+    const del = await send('mirror compact delete', `${SUPABASE_URL}/storage/v1/object/${BUCKET}`, {
       method: 'DELETE',
       headers: auth({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ prefixes: stale.map((n) => `${claudeId}/${n}`) }),
@@ -316,7 +330,7 @@ async function parts(claudeId) {
 
 /** Every part with its size in bytes (null when storage did not say), in offset order. */
 async function listParts(claudeId) {
-  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/list/${BUCKET}`, {
+  const res = await send('mirror list', `${SUPABASE_URL}/storage/v1/object/list/${BUCKET}`, {
     method: 'POST',
     headers: auth({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prefix: claudeId, limit: 1000, sortBy: { column: 'name', order: 'asc' } }),
@@ -336,7 +350,7 @@ export async function mirrorReset(claudeId) {
   try { names = await parts(claudeId); }
   catch (e) { console.error(`[mirror] listing ${claudeId}'s parts to reset them:`, e.message); return; }
   if (!names.length) return;
-  const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}`, {
+  const res = await send('mirror reset', `${SUPABASE_URL}/storage/v1/object/${BUCKET}`, {
     method: 'DELETE',
     headers: auth({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prefixes: names.map((n) => `${claudeId}/${n}`) }),
@@ -371,7 +385,7 @@ async function fetchParts(claudeId) {
   const fetchSome = async () => {
     while (next < names.length) {
       const i = next++;
-      const res = await fetch(`${SUPABASE_URL}/storage/v1/object/${BUCKET}/${claudeId}/${names[i]}`, { headers: auth() });
+      const res = await send(`mirrorDown ${names[i]}`, `${SUPABASE_URL}/storage/v1/object/${BUCKET}/${claudeId}/${names[i]}`, { headers: auth() });
       if (!res.ok) throw new Error(`mirrorDown ${names[i]} ${res.status}`);
       chunks[i] = { at: Number.parseInt(names[i], 10), buf: Buffer.from(await res.arrayBuffer()) };
     }

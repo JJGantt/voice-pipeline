@@ -80,7 +80,11 @@ export function startLive(machine, { url = process.env.OPS_LIVE_URL || 'https://
   };
   const failed = (e) => {
     const code = causeOf(e);
-    const detail = `${e.message}; cause ${code}${e?.cause?.message ? ` (${e.cause.message})` : ''}`;
+    // When several addresses were tried, the first one's failure only: at home the IPv6 one always answers
+    // EHOSTUNREACH, which the responder reads as this machine's network being down (`localNetwork`). The load
+    // is there because a machine too busy to send a beat times out as well.
+    const why = e?.cause?.message || e?.cause?.errors?.[0]?.message;
+    const detail = `${e.message}; cause ${code}${why ? ` (${why})` : ''}; load ${os.loadavg()[0].toFixed(1)}`;
     if (LOCAL_CODES.has(code)) return miss(classifyMiss(code), detail);
     fetch(PROBE_URL, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) }).then((r) => r.ok, () => false)
       .then((ok) => miss(classifyMiss(code, ok), `${detail}; independent host ${ok ? 'reachable' : 'unreachable'}`));
