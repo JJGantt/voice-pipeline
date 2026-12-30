@@ -899,7 +899,7 @@ export function startCommands() {
   sweepAbandonedClaims();
   const sweeper = setInterval(sweepAbandonedClaims, 300000);
   const rt = watchTable({
-    channel: 'orch-commands', table: 'desk_commands', event: 'INSERT', onChange: drain, tag: 'commands',
+    channel: 'orch-commands', table: 'desk_commands', event: 'INSERT', onChange: drain, onJoin: drain, tag: 'commands',
   });
   // Backstop only: 5min while realtime is healthy, COMMAND_POLL_MS when it isn't. A launch that has
   // to wait for the backstop has usually already expired — the point is to reach a terminal state

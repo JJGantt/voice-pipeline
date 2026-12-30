@@ -155,7 +155,9 @@ Supabase realtime channels do not self-heal: supabase-js leaves a dead channel i
 forever. Subscribe through `orchestrator/src/realtime.js`'s `watchTable` (the worker's
 `RealtimeWaker` is the Python twin) rather than calling `.channel()` directly, and pass an explicit
 `ws` transport — the Pi runs Node 20, which has no native WebSocket, and supabase-js there reports
-"realtime unavailable" and silently polls forever.
+"realtime unavailable" and silently polls forever. SUBSCRIBED is not proof either: a channel that rejoins while
+Supabase's Realtime server is restarting is answered SUBSCRIBED and then has its subscription deleted, so
+`watchTable` joins once more 60 s after any drop, and `onJoin` reads what was written while nothing listened.
 
 ## On the Pi, `gh auth setup-git` is a prerequisite
 
@@ -206,7 +208,8 @@ On the Pi and Fly the usual cause of a late command is a `desk_commands` channel
 delivering nothing: the 5-minute backstop then finds the row only after `COMMAND_TTL_S`. pi-desk records
 every id the channel delivers, and a pending command it owns that was inserted while SUBSCRIBED and never
 delivered is reported as `channel deaf while SUBSCRIBED` and the channel is rejoined (`orchestrator/src/heard.js`,
-`realtime.js` `rejoin`).
+`realtime.js` `rejoin`). A command the dispatcher takes back after 20 s leaves no pending row for that check, so the
+backstop on the Pi and the Mac also looks for those (`orchestrator/src/missed.js` `checkMissed`).
 
 Upstream, `data-layer`'s dispatch path checks the target machine is beating AND signed in before it
 writes a command at all, because a session launched on an expired `/login` answers "Login expired" and

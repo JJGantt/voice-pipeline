@@ -18,14 +18,21 @@ import { config } from './config.js';
 
 const BACKOFF_START_MS = 3000;
 const BACKOFF_MAX_MS = 30000;
+// When Supabase restarts its Realtime server every socket drops at once, and a channel that rejoins while the new
+// server is still starting is told SUBSCRIBED and then has its subscription deleted: nothing says so and nothing more
+// arrives. So a channel that comes back after a drop is joined once more, this long after, when the server is up.
+const RENEW_MS = 60000;
 
-export function watchTable({ channel: channelName, table, event = '*', onChange, tag }) {
+/** `onJoin` runs at each SUBSCRIBED: what was written while no channel was listening is read there, not pushed. */
+export function watchTable({ channel: channelName, table, event = '*', onChange, onJoin, tag, renewMs = RENEW_MS }) {
   let supa = null;
   let channel = null;
   let resubTimer = null;
   let epoch = 0;
   let backoffMs = BACKOFF_START_MS;
   let healthy = false;
+  let dropped = false;      // the last channel was lost, not replaced on purpose
+  let renewTimer = null;
   // When the current channel last reached SUBSCRIBED. A row inserted after this that the channel never
   // delivered means it is deaf while SUBSCRIBED, which no status callback reports.
   let subscribedAt = 0;
@@ -54,8 +61,15 @@ export function watchTable({ channel: channelName, table, event = '*', onChange,
           if (myEpoch !== epoch) return; // stale channel, already rebuilt
           healthy = status === 'SUBSCRIBED';
           console.log(`[${log}] realtime:`, status);
-          if (healthy) { backoffMs = BACKOFF_START_MS; subscribedAt = Date.now(); } // recovered — reset the backoff
-          else scheduleRebuild();
+          clearTimeout(renewTimer);
+          if (!healthy) { dropped = true; scheduleRebuild(); return; }
+          backoffMs = BACKOFF_START_MS; // recovered — reset the backoff
+          subscribedAt = Date.now();
+          if (dropped) renewTimer = setTimeout(() => {
+            console.log(`[${log}] realtime: joining again ${renewMs / 1000}s after a drop`);
+            rejoin();
+          }, renewMs);
+          onJoin?.();
         });
     } catch (e) {
       console.error(`[${log}] realtime unavailable (polling only):`, e.message);
@@ -63,24 +77,29 @@ export function watchTable({ channel: channelName, table, event = '*', onChange,
       scheduleRebuild();
     }
   };
+  // Tear the channel down and subscribe afresh.
+  function rejoin() {
+    healthy = false;
+    dropped = false;
+    clearTimeout(resubTimer);
+    clearTimeout(renewTimer);
+    resubTimer = null;
+    epoch += 1;
+    try { if (channel) supa.removeChannel(channel); } catch { /* ignore */ }
+    channel = null;
+    backoffMs = BACKOFF_START_MS;
+    subscribe();
+  }
   subscribe();
 
   return {
     isHealthy: () => healthy,
     subscribedAt: () => (healthy ? subscribedAt : 0),
-    // Tear the channel down and subscribe afresh, for a caller that has seen it miss a row.
-    rejoin() {
-      healthy = false;
-      if (resubTimer) clearTimeout(resubTimer);
-      resubTimer = null;
-      epoch += 1;
-      try { if (channel) supa.removeChannel(channel); } catch { /* ignore */ }
-      channel = null;
-      backoffMs = BACKOFF_START_MS;
-      subscribe();
-    },
+    // For a caller that has seen the channel miss a row.
+    rejoin,
     stop() {
-      if (resubTimer) clearTimeout(resubTimer);
+      clearTimeout(resubTimer);
+      clearTimeout(renewTimer);
       try { if (channel) supa.removeChannel(channel); } catch { /* ignore */ }
     },
   };

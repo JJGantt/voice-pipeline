@@ -29,6 +29,13 @@ test('a take-back since the channel subscribed is an error and rebuilds the chan
   assert.match(errs[0], /2 command\(s\) for this Mac went unclaimed.*open_session, follow_up/);
 });
 
+test('on the Pi it names the Pi', async () => {
+  const r = rt(Date.parse('2026-12-30T22:31:49Z'));
+  const { errs } = await capture(() => checkMissed(r, { awakeAt: () => true, missedCommands: async () => [{ kind: 'follow_up' }] }, { tag: 'pi-desk', here: 'Pi' }));
+  assert.equal(r.rejoins, 1);
+  assert.match(errs[0], /^\[pi-desk\] 1 command\(s\) for this Pi went unclaimed/);
+});
+
 test('no take-backs: nothing reported, channel left alone', async () => {
   const r = rt(Date.now());
   const { v, errs } = await capture(() => checkMissed(r, { awakeAt: () => true, missedCommands: async () => [] }));

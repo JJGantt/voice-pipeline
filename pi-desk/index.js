@@ -52,6 +52,7 @@ import { sweepScratch } from './scratch.js';
 import { forwardMovedFollowUp } from './moved.js';
 import { sendToFly as moveToFly } from '../orchestrator/src/tofly.js';
 import { takeCopies } from '../orchestrator/src/copies.js';
+import { checkMissed } from '../orchestrator/src/missed.js';
 import { signedRow, refuseUnsigned } from '../orchestrator/src/desksign.js';
 import { movedMarker, movedNote, machineName, dueMove } from '../orchestrator/src/movednote.js';
 import { createRequire } from 'node:module';
@@ -1873,12 +1874,19 @@ if (!FLY) startLive('pi');
 // Realtime is the primary path: a command inserted anywhere reaches this within a moment, rather
 // than waiting out a poll interval. Both INSERT (a new command) and UPDATE (a queued row released)
 // matter, so the subscription is not narrowed to inserts.
-rt = watchTable({ channel: 'pi-desk-commands', table: 'desk_commands', event: '*', onChange: onCommandEvent, tag: 'pi-desk' });
+rt = watchTable({ channel: 'pi-desk-commands', table: 'desk_commands', event: '*', onChange: onCommandEvent, onJoin: drain, tag: 'pi-desk' });
 drain();
 // The backstop stretches out while realtime is healthy and tightens when it is not, so a subscription
 // that dies silently degrades to slow-but-working instead of stopping altogether.
 let pollTimer = null;
+// Commands the dispatcher took back from this Pi. Not on Fly, which nothing takes work back from.
+const missedHere = (since) => sb(`desk_commands?created=gt.${encodeURIComponent(since)}&payload->>target=eq.pi`
+  + `&detail=like.${encodeURIComponent('*no answer from the Pi*')}&select=id,kind,created`);
 const pollLoop = () => {
+  if (!FLY && rt.isHealthy()) {
+    checkMissed(rt, { missedCommands: missedHere, awakeAt: () => true }, { tag: 'pi-desk', here: 'Pi' })
+      .catch((e) => console.warn(`[pi-desk] missed-command check failed (will retry): ${e.message || e}`));
+  }
   drain().catch((e) => console.error('[pi-desk] drain:', e.message));
   pollTimer = setTimeout(pollLoop, rt.isHealthy && rt.isHealthy() ? POLL_MS : POLL_DEGRADED_MS);
 };
