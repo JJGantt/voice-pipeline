@@ -448,9 +448,10 @@ A session is an append-only transcript plus a working directory, so handing one 
 file and resuming it. Both consumers mirror every transcript to the `transcripts` storage bucket AS IT
 IS WRITTEN (`mirror.js`): the transcript watcher (`sessionWatch.js` `onAppend`) uploads at most every
 3s while a session writes, so a session can be moved mid-turn, from its first prompt on, losing at most
-those seconds. The reconcile tick's mirror at the end of a turn is the net under it. A request that dies on the
-network says why on the second line of its error (the socket's error, the bytes, how long it ran), which the
-responder keeps without it changing the watch the first line is counted under. Only the delta goes
+those seconds. The reconcile tick's mirror at the end of a turn is the net under it. A storage request that
+gets no answer is sent again at once, three tries in all (`send`; every one is safe to repeat), because a session closing
+or moving has no later tick, and each drop is an occurrence. It says why on the second line (the socket's error, the bytes,
+how long it ran, the connection's age and how many requests it had carried), which the responder keeps without it changing the watch the first line is counted under. Only the delta goes
 up — one transcript here is 16MB and a turn adds tens of KB — as `<claude_session_id>/<offset>.part`, and
 `desk_sessions.mirror_offset` is how much is already there. `mirrorUp` uploads whole lines only (a record
 half-written at the moment of the read goes up whole next time), and uploads one at a time per

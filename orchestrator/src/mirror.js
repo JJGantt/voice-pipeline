@@ -19,6 +19,7 @@
 //
 // Both desk consumers use this — it is shared, not copied, because the two halves of a transfer have
 // to agree byte for byte on what a mirrored transcript is.
+import diagnostics from 'node:diagnostics_channel';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -185,17 +186,39 @@ export async function cuts(src, from, end, cap = maxPart()) {
   return out;
 }
 
+// Each connection's age and how many requests it has carried, for the report below.
+const sockets = new WeakMap();   // socket -> { born, requests }
+diagnostics.subscribe('undici:client:connected', ({ socket }) => { sockets.set(socket, { born: Date.now(), requests: 0 }); });
+diagnostics.subscribe('undici:client:sendHeaders', ({ socket }) => { const s = sockets.get(socket); if (s) s.requests++; });
+
+const SEND_TRIES = 3;
+const RETRY_WAIT_MS = 300;
+
+// Storage's end sometimes closes a connection while an upload is being written to it (EPIPE, `other side
+// closed`), and `fetch` never repeats a POST by itself. Every request sent here can be repeated safely (a part is
+// an upsert of the same bytes at the same name, a delete names its objects), so one that got no answer is sent again
+// at once: a session closing or moving has no later tick to rely on. Each drop is an occurrence.
+//
 // `fetch failed` says nothing by itself: undici puts the socket's own error in `cause`. This adds it, with the
-// request, its size and how long it ran, on a SECOND line: the ops reporter fingerprints a warning by its
-// first line, so the detail reaches the responder without splitting the count or missing its watch.
+// request, its size, how long it ran and the connection it was on, on a SECOND line: the ops reporter fingerprints
+// a warning by its first line, so the detail reaches the responder without splitting the count or missing its watch.
 async function send(what, url, init = {}, bytes = 0) {
-  const t0 = Date.now();
-  try { return await fetch(url, init); }
-  catch (e) {
-    const c = e.cause;
-    const why = c ? [c.code, c.message].filter(Boolean).join(' ') || String(c) : 'none given';
-    e.message += `\n${what}: cause ${why}; ${bytes} bytes, after ${Date.now() - t0} ms`;
-    throw e;
+  const pathname = new URL(url).pathname;
+  for (let tried = 1; ; tried++) {
+    const t0 = Date.now();
+    let on = null;
+    const seen = ({ request, socket }) => { if (request.path === pathname && request.method === init.method) on = sockets.get(socket); };
+    diagnostics.subscribe('undici:client:sendHeaders', seen);
+    try { return await fetch(url, init); }
+    catch (e) {
+      const c = e.cause;
+      const why = c ? [c.code, c.message].filter(Boolean).join(' ') || String(c) : 'none given';
+      const conn = on ? `request ${on.requests} on a connection opened ${Math.round((Date.now() - on.born) / 1000)} s ago` : 'no connection made';
+      const detail = `${what}: cause ${why}; ${bytes} bytes, after ${Date.now() - t0} ms; ${conn}`;
+      if (tried >= SEND_TRIES) { e.message += `\n${detail}; try ${tried} of ${SEND_TRIES}`; throw e; }
+      console.warn(`[mirror] a storage request got no answer, sending it again: ${e.message}\n${detail}`);
+    } finally { diagnostics.unsubscribe('undici:client:sendHeaders', seen); }
+    await new Promise((r) => setTimeout(r, RETRY_WAIT_MS * tried));
   }
 }
 

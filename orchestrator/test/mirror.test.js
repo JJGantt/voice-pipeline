@@ -69,6 +69,7 @@ test('leaves a transcript with no trailing interrupt untouched', () => {
 
 // ---- mirrorUp: whole lines only, one upload at a time per conversation ----
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { mirrorUp, assemble, mirrorDown, mirrorCompact, cuts } from '../src/mirror.js';
@@ -96,7 +97,7 @@ function stubStorage() {
     }
     return new Response('[]', { status: 200 });
   };
-  return { parts, puts, restore: () => { globalThis.fetch = real; } };
+  return { parts, puts, real, restore: () => { globalThis.fetch = real; } };
 }
 const tmpFile = (text) => {
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'mirror-')), 't.jsonl');
@@ -138,7 +139,7 @@ test('an upload the network cut says why on a second line, and the next one send
     await assert.rejects(mirrorUp('conv-cut', f, 0), (e) => {
       const [first, detail] = e.message.split('\n');
       assert.equal(first, 'fetch failed');   // what the responder's watch is keyed on
-      assert.match(detail, /^mirror compact: cause ETIMEDOUT read ETIMEDOUT; 8 bytes, after \d+ ms$/);
+      assert.match(detail, /^mirror compact: cause ETIMEDOUT read ETIMEDOUT; 8 bytes, after \d+ ms; no connection made; try 3 of 3$/);
       return true;
     });
     cut(undefined);
@@ -147,6 +148,30 @@ test('an upload the network cut says why on a second line, and the next one send
     assert.equal(await mirrorUp('conv-cut', f, 0), 8);
     assert.equal(s.parts.get(0).toString(), '{"a":1}\n');
   } finally { s.restore(); }
+});
+
+test('an upload whose connection the far end closes is sent again at once, and the drop is counted', async () => {
+  const stub = stubStorage();
+  const stubbed = globalThis.fetch;
+  let got = 0;
+  const server = http.createServer((req, res) => {
+    if (++got === 1) return req.socket.destroy();   // closed under the upload, with no answer
+    req.resume().on('end', () => res.end('{}'));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const warned = [];
+  const warn = console.warn;
+  console.warn = (...a) => warned.push(a.join(' '));
+  globalThis.fetch = (url, init) => (/\.part$/.test(String(url))
+    ? stub.real(`http://127.0.0.1:${server.address().port}${new URL(url).pathname}`, init) : stubbed(url, init));
+  try {
+    assert.equal(await mirrorUp('conv-dropped', tmpFile('{"a":1}\n'), 0), 8);
+    assert.equal(got, 2);
+    assert.equal(warned.length, 1);
+    const [first, detail] = warned[0].split('\n');
+    assert.equal(first, '[mirror] a storage request got no answer, sending it again: fetch failed');
+    assert.match(detail, /^mirror compact: cause \S.*; 8 bytes, after \d+ ms; request 1 on a connection opened 0 s ago$/);
+  } finally { console.warn = warn; stub.restore(); server.closeAllConnections(); server.close(); }
 });
 
 test('two uploads from the same stale offset do not overlap: the second starts where the first ended', async () => {
