@@ -9,6 +9,9 @@
 // suspends the timer with everything else, which is correct: a sleeping Mac's sessions are frozen and
 // have to move too.
 //
+// Each beat goes over a connection kept open, and once more over a new one when no answer has come in 1.5 s
+// (post.js), so a beat is missed only when both fail. One that landed only the second time is an occurrence.
+//
 // Fire-and-forget: a beat never waits on the one before. A miss is an OCCURRENCE (console.warn, which the
 // ops reporter counts), at most one a minute per kind, and each miss is sorted by where it failed, so a
 // machine's own network blinking (a weak Wi-Fi link) is counted apart from the responder failing to answer:
@@ -26,6 +29,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { poster } from './post.js';
 import { facts } from './stuck.js';
 
 const LIVE_MS = Number(process.env.LIVE_MS || 5000);
@@ -53,7 +57,7 @@ export function stalled(sinceLast, every = LIVE_MS) {
 
 function causeOf(e) {
   if (e?.name === 'TimeoutError') return 'TimeoutError';
-  return e?.cause?.code || e?.cause?.name || e?.name || 'unknown';
+  return e?.cause?.code || e?.code || e?.cause?.name || e?.name || 'unknown';
 }
 
 // OPS_TOKEN as the ops reporter finds it (ops_report.cjs): the environment, else ~/.config/ops/env,
@@ -89,8 +93,8 @@ export function startLive(machine, { url = process.env.OPS_LIVE_URL || 'https://
     // When several addresses were tried, the first one's failure only: at home the IPv6 one always answers
     // EHOSTUNREACH, which the responder reads as this machine's network being down (`localNetwork`). The load
     // is there because a machine too busy to send a beat times out as well.
-    const why = e?.cause?.message || e?.cause?.errors?.[0]?.message;
-    const detail = `${e.message}; cause ${code}${why ? ` (${why})` : ''}; load ${os.loadavg()[0].toFixed(1)}`;
+    const why = e?.errors?.[0]?.message;
+    const detail = `${e.message || 'no connection'}; cause ${code}${why ? ` (${why})` : ''}; ${e.steps}; load ${os.loadavg()[0].toFixed(1)}`;
     if (LOCAL_CODES.has(code)) return miss(classifyMiss(code), detail);
     fetch(probe, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) }).then((r) => r.ok, () => false).then(async (ok) => {
       const kind = classifyMiss(code, ok);
@@ -103,11 +107,16 @@ export function startLive(machine, { url = process.env.OPS_LIVE_URL || 'https://
       try { await onStuck(url); } finally { handling = false; unreachable = 0; }
     }).catch((err) => console.error(`[live] handling a missed beat failed: ${err.stack || err}`));
   };
+  const sender = poster(url, { timeout, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' } });
   const beat = () => {
-    fetch(url, {
-      method: 'POST', signal: AbortSignal.timeout(timeout),
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body,
-    }).then((r) => { unreachable = 0; if (!r.ok) miss(`answered ${r.status}`, url); }, failed);
+    sender.post(body).then(({ status, rescued }) => {
+      unreachable = 0;
+      if (status < 200 || status > 299) return miss(`answered ${status}`, url);
+      if (rescued && due('rescued')) {
+        lastMissLog.set('rescued', Date.now());
+        console.warn(`[live] a /live beat landed only on its second connection\n${rescued}; load ${os.loadavg()[0].toFixed(1)}`);
+      }
+    }, failed);
   };
   beat();
   // The monotonic clock: a step of the wall clock at a time sync is not a stall.
@@ -119,5 +128,5 @@ export function startLive(machine, { url = process.env.OPS_LIVE_URL || 'https://
     if (late && process.platform !== 'darwin') console.warn(`[live] this process was blocked for ${Math.round(late / 1000)}s and sent no /live beat`);
     beat();
   }, every);
-  return () => clearInterval(timer);
+  return () => { clearInterval(timer); sender.close(); };
 }

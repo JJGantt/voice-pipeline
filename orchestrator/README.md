@@ -68,6 +68,19 @@ cached …`; not repaired is an error, tried again after 5 minutes. Only Supabas
 reset clears every name. By hand: `/Applications/Tailscale.app/Contents/MacOS/Tailscale set
 --accept-dns=false`, then `=true`.
 
+## Connections to Fly that carry nothing (`src/post.js`)
+
+A new connection from the Mac to a Fly host sometimes opens in about 0.11 s and then hangs in the TLS handshake for about
+12 s. macOS sends its first packet again when no answer has come within about 97 ms, which a short Wi-Fi delay is
+enough for. Fly's edge sometimes answers the two copies as two separate connections (two SYN-ACKs with different sequence
+numbers for one port) and ignores what the Mac sends until it gives the second one up. Seen in a packet capture on
+2026-12-31: 5 of 1,652 connections, and 9 of 263 in a worse minute, while the Pi on the same network had none of 546 (Linux
+waits 1 s before sending again). ECN on or off makes no difference.
+
+So a request to Fly that has to land within seconds must not depend on one new connection. `/live` keeps its connection
+open and tries a second one after 1.5 s. Anything else on the Mac that opens a connection per request to a Fly host can
+still lose 12 s to this now and then.
+
 ## A process that cannot reach any host by name (`src/stuck.js`)
 
 The orchestrator can stop connecting to every host by name while a literal IP still answers it and every other

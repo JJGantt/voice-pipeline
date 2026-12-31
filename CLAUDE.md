@@ -224,7 +224,9 @@ pi-desk on the Pi and the Mac orchestrator POST `https://ops-responder.fly.dev/l
 stops beating, which is correct: its sessions are frozen too. A beat that fails while the machine is awake is a counted
 occurrence sorted by where it failed (`network down`: the machine's own network, the awake twin of a closed
 lid; `responder unreachable`; `answered <status>`), with the cause and the machine's load on a second line of the warning, and
-for `responder unreachable` which step hung. Three of those in a row restart the Mac orchestrator when it is the one at fault
+for `responder unreachable` which step hung. Each beat goes over a connection kept open, and again over a new one after 1.5 s
+without an answer (`orchestrator/src/post.js`; `orchestrator/README.md` § Connections to Fly that carry nothing), so a miss means
+both failed; a beat that landed only the second time is its own occurrence. Three of those in a row restart the Mac orchestrator when it is the one at fault
 (`orchestrator/README.md` § A process that cannot reach any host by name). Both
 hosts import `orchestrator/src/connect.js`, which gives each address of a host 2.5 s to connect: at Node's default of 250 ms, one
 slow connect to a Fly host moves on to its IPv6 address, which home has no route to, and fails as `fetch failed`, `ETIMEDOUT`. The responder declares a machine down after
