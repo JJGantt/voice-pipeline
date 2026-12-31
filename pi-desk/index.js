@@ -838,7 +838,7 @@ async function reconcileSessions() {
   // Watch what is running. The tick's job here is only to NOTICE a session — everything the session
   // then does reaches the wall the instant it happens, without waiting for the next one.
   syncSessionWatch(
-    residents.map((r) => ({ id: r.name, status: 'resident', transcript_path: r.tpath })),
+    residents.map((r) => ({ id: r.name, status: 'resident', transcript_path: r.tpath, pid: r.pid, agent: r.agent })),
     ...watchHooks());
 
   const kept = await reapIdleSessions(residents);

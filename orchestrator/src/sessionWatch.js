@@ -13,6 +13,7 @@
 //   tool_use    → the hub's /api/session-activity, transient, straight out to the wall over SSE
 //   text        → the same, state 'text': what it says between tool calls (never the final reply)
 //   end_turn    → the same, carrying the reply, AND the host writes `last_reply` to the row
+//   its agents  → a list each, to the hub's /api/session-agent (agentWatch.js)
 //   any write   → a few seconds later the host uploads the new whole lines to the mirror (`onAppend`),
 //                 so a session whose machine dies mid-turn can be moved from its last few seconds
 //
@@ -29,6 +30,8 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { config } from './config.js';
 import { readTail, turnStart, turnStartBefore, resolvePrompt, gist, flatten, fromHim, TEXT_MAX } from './transcripts.js';
+import { watchAgents } from './agentWatch.js';
+import { sessionOf } from './discover.js';
 import { codexPrompt, codexCommentary, codexToolLine, codexTurnStart, codexTurnEnd } from './codex.js';
 
 // fs.watch fires several times for one append, so coalesce. Long enough to batch a write, far short
@@ -292,7 +295,9 @@ export function step(st, d, out, live) {
       // Nor the session opening the stash file itself: a path into ~/.claude-desk-prompts on the wrist
       // is the workaround showing through, and the user's words already arrived as `said`.
       if (readsStash(b)) continue;
-      out({ session: st.id, state: 'tool', text: toolLine(b) });
+      // An Agent call carries its id: the agent it starts names that id, which is what puts the agent's row
+      // here in the conversation (agentWatch.js).
+      out({ session: st.id, state: 'tool', text: toolLine(b), ...(/^(Agent|Task)$/.test(b.name) && b.id ? { call: b.id } : {}) });
     }
   }
   // Claude Code writes one record per content block, each carrying the message's stop_reason, and
@@ -600,6 +605,7 @@ export function detach(id) {
   clearTimeout(st.timer);
   clearTimeout(st.mirrorTimer);
   try { st.watcher?.close(); } catch { /* already gone */ }
+  st.agents?.stop();
   watched.delete(id);
 }
 
@@ -641,7 +647,7 @@ export function watchTranscript(r, onTurnEnd, onActivity = () => {}, onReported 
   if (!r || !r.id || !r.transcript_path) return false;
   const args = [onTurnEnd, onActivity, onReported, onAppend, { launched }];
   const cur = watched.get(r.id);
-  if (cur && cur.path === r.transcript_path) return true;
+  if (cur && cur.path === r.transcript_path) { cur.agents?.look(); return true; }
   // A session that has moved to a new conversation (`/clear`) is watched in its new transcript;
   // staying on the old file would miss everything it does from here on.
   if (cur) detach(r.id);
@@ -661,5 +667,10 @@ export function watchTranscript(r, onTurnEnd, onActivity = () => {}, onReported 
                turn: null, last: null, partial: true, attachOffset: offset, launched: launched ? Date.now() : 0 };
   watched.set(r.id, st);
   attach(st);
+  if (watched.has(r.id) && r.agent !== 'codex') {
+    // An agent from before this process started died with the process that ran it. A launch is this moment.
+    const since = launched ? st.launched : (r.pid && sessionOf(r.pid)?.recordStartedAt) || 0;
+    st.agents = watchAgents(r.id, r.transcript_path, step, { since });
+  }
   return watched.has(r.id);
 }

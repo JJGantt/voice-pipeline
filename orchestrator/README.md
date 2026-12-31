@@ -172,6 +172,7 @@ commit it.
 
 - `src/server.js` — HTTP + WS server, auth, boots the loops.
 - `src/focus.js` — focus watcher / reconciler.
+- `src/agentWatch.js` — a session's agents, from their transcripts to the hub (status-hub `docs/SESSIONS.md` § Agents); started and stopped with its session's watch in `src/sessionWatch.js`, so pi-desk and Fly run it too.
 - `src/pty.js` — single active-pty manager + client fan-out.
 - `src/applescript.js` — lsof→tty, Terminal tab enumerate/close/reopen.
 - `src/tmux.js` — a session launched or resumed in the background runs in a tmux session (`tmux -S ~/.local/state/voice-orchestrator/desk.sock`, config `tmux.conf`); one shown runs straight in a Terminal window, and `show_session` moves a session between the two by resuming it on the other side.
