@@ -155,6 +155,10 @@ recent by mtime**, extract the latest `aiTitle` (→ `title`) and `cwd` plus the
 project dir, and UPSERT into `voice_sessions` (PK `id`, `on_conflict=id`,
 `Prefer: resolution=merge-duplicates`): `{id, title, cwd, project, last_active}`.
 Rows no longer in the top-5 are DELETEd so the table always equals the current 5.
+Each transcript is read through once per process and after that only from where the last look ended
+(`sessions.js` `metaOf`), in 4 MB pieces (`transcripts.js` `linesFrom`, which the idle reaper uses too). A
+transcript can pass 512 MB, the most one Node string holds, so reading one whole into a string fails with
+`Invalid string length`; read a transcript with `linesFrom` or from its tail.
 An id found under two project directories (a conversation resumed in another working directory) is one
 row, from its newest file: Postgres refuses an upsert that holds the same id twice. A test that writes
 transcripts imports `test/tmpProjects.js` first, or they land in the directory this scan reads.

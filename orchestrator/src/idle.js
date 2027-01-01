@@ -26,6 +26,7 @@ import { patchDeskSession, patchDeskSessionIf } from './supabase.js';
 import { closeTabForTty } from './applescript.js';
 import { codexPrompt, codexSessionOf } from './codex.js';
 import { backgroundOf, backgroundHolds, sessionOf } from './discover.js';
+import { linesFrom } from './transcripts.js';
 import { isIncident } from './incident.js';
 
 const exec = promisify(execFile);
@@ -93,7 +94,7 @@ function humanPrompt(r) {
  * The first prompt in `row`'s transcript, since it started, that this process did not send — its
  * timestamp, or null. Reads only what was appended since the last look.
  */
-function keyboardPromptAt(row) {
+export async function keyboardPromptAt(row, opts) {
   const file = row.transcript_path;
   if (!file) return null;
   let s = scanned.get(row.id);
@@ -102,28 +103,20 @@ function keyboardPromptAt(row) {
   try { size = fs.statSync(file).size; }
   catch (e) { if (e.code !== 'ENOENT') console.warn('[idle] stat of %s:', file, e.message); return null; }
   if (size <= s.offset) return null;
-  const fd = fs.openSync(file, 'r');
-  let chunk;
-  try {
-    const buf = Buffer.alloc(size - s.offset);
-    fs.readSync(fd, buf, 0, buf.length, s.offset);
-    chunk = buf.toString('utf8');
-  } finally { fs.closeSync(fd); }
-  // Only whole lines: a record mid-write is read on the next look.
-  const end = chunk.lastIndexOf('\n');
-  if (end < 0) return null;
-  s.offset += Buffer.byteLength(chunk.slice(0, end + 1));
   const since = Date.parse(row.started) - START_SLACK_MS;
   const sent = (row.remote_inputs || []).filter(Boolean);
-  for (const line of chunk.slice(0, end).split('\n')) {
-    let r;
-    try { r = JSON.parse(line); } catch { continue; }
-    const text = humanPrompt(r);
-    if (!text) continue;
-    const at = Date.parse(r.timestamp);
-    if (!(at >= since)) continue;
-    if (sent.some((fp) => text.includes(fp))) continue;
-    return r.timestamp;
+  for await (const { buf, end } of linesFrom(file, s.offset, opts)) {
+    s.offset = end;
+    for (const line of buf.toString('utf8').split('\n')) {
+      let r;
+      try { r = JSON.parse(line); } catch { continue; }
+      const text = humanPrompt(r);
+      if (!text) continue;
+      const at = Date.parse(r.timestamp);
+      if (!(at >= since)) continue;
+      if (sent.some((fp) => text.includes(fp))) continue;
+      return r.timestamp;
+    }
   }
   return null;
 }
@@ -208,7 +201,7 @@ export async function reapIdle(row, proc, transcriptBytes, io = real) {
     // A session opened by hand at the Mac is the user's by definition.
     if (row.origin === 'adopted') return false;
     if (row.touched_at || touchedIds.has(row.id)) return false;
-    const touched = keyboardPromptAt(row);
+    const touched = await keyboardPromptAt(row);
     if (touched) {
       touchedIds.add(row.id);
       row.touched_at = touched;

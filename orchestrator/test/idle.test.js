@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { idleSince, hasCommand, parentIsTmux, wokeSince } from '../src/idle.js';
+import { keyboardPromptAt, idleSince, hasCommand, parentIsTmux, wokeSince } from '../src/idle.js';
 
 test('a resumed row is idle from its own start, not from the inherited last turn', () => {
   const row = { started: '2026-12-09T23:32:55Z', active_at: '2026-12-09T01:57:26Z' };
@@ -64,4 +64,17 @@ test('a session that started a turn after it was judged idle is not parked', () 
   assert.equal(wokeSince({ busy: false, waiting: 'permission prompt' }, file, 3), true);
   fs.appendFileSync(file, '{"type":"user"}\n');
   assert.equal(wokeSince(idle, file, 3), true);
+});
+
+test('words typed at the keyboard are found in a transcript read in pieces, and each look takes up where the last ended', async () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'idle-')), 't.jsonl');
+  const said = (content, timestamp) => JSON.stringify({ type: 'user', promptSource: 'typed', timestamp, message: { content } }) + '\n';
+  const row = { id: 'mac-pieces', transcript_path: file, started: '2026-12-09T10:00:00Z', remote_inputs: ['sent'] };
+  fs.writeFileSync(file, said('from before', '2026-12-08T10:00:00Z') + said('sent', '2026-12-09T10:01:00Z').repeat(5));
+  assert.equal(await keyboardPromptAt(row, { chunk: 64 }), null);
+  const typed = said('typed hére', '2026-12-09T10:05:00Z');
+  fs.appendFileSync(file, typed.slice(0, 30));
+  assert.equal(await keyboardPromptAt(row, { chunk: 64 }), null, 'half a record is not read yet');
+  fs.appendFileSync(file, typed.slice(30));
+  assert.equal(await keyboardPromptAt(row, { chunk: 64 }), '2026-12-09T10:05:00Z');
 });

@@ -261,6 +261,29 @@ export function turnStartBefore(transcriptPath, end, { chunk = 1024 * 1024, maxB
   return undefined;
 }
 
+/**
+ * The whole lines of `file` from byte `from` on, as `{ buf, end }` pieces in order: `buf` holds lines only,
+ * and `end` is the offset just past it, where the next look starts. A line still being written is left for
+ * that look. In pieces because a transcript passes 512 MB, which is more than one string can hold
+ * (`Invalid string length`), and because one blocking read of it stops the host's liveness beat.
+ */
+export async function* linesFrom(file, from, { chunk = 4 * 1024 * 1024 } = {}) {
+  const fh = await fs.promises.open(file, 'r');
+  try {
+    let pos = from, carry = [];   // carry: the start of a line whose end has not been read yet
+    for (;;) {
+      const { buffer, bytesRead } = await fh.read(Buffer.allocUnsafe(chunk), 0, chunk, pos);
+      if (!bytesRead) return;
+      pos += bytesRead;
+      const got = buffer.subarray(0, bytesRead);
+      const cut = got.lastIndexOf(0x0a) + 1;
+      if (!cut) { carry.push(got); continue; }
+      yield { buf: Buffer.concat([...carry, got.subarray(0, cut)]), end: pos - (bytesRead - cut) };
+      carry = [got.subarray(cut)];
+    }
+  } finally { await fh.close(); }
+}
+
 // What turnStartBefore found, per transcript, for the turn that ended at `replyAt` — so a long turn is
 // searched for once when it ends, not on every tick for as long as the session then sits idle. A miss
 // is kept too: a turn start beyond the search's reach would otherwise be searched for every 30s.
