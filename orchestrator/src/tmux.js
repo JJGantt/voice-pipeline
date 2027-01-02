@@ -63,20 +63,38 @@ let lastRevive = 0;
  * The socket file of a tmux server can be deleted while the server runs (anything clearing the tmp
  * directory). Every client then answers "no server running" while the server and all its sessions
  * live on, unreachable: follow-ups fall through, screens read empty, liveness reads zero. SIGUSR1 makes
- * the server recreate its socket (tmux(1), "If the socket is accidentally removed"). Returns the pids
- * signalled (empty when no server is running, the normal case). At most once a minute per process.
+ * the server recreate its socket (tmux(1), "If the socket is accidentally removed").
+ *
+ * A server that is only just STARTING looks the same: it is in the process list, with the client that
+ * started it, a moment before its socket answers. So the socket is asked again for up to 3 s, and only a
+ * server there from first to last with no answer in between is signalled and reported.
+ *
+ * Returns the pids found, whether signalled or answering by themselves, so the caller runs its command
+ * again; empty when no server is running, the normal case. Signals at most once a minute per process.
  */
 export async function reviveLostSocket(label, { ps = () => execFileP('ps', ['-ax', '-o', 'pid=,command='], { maxBuffer: 1 << 24 }).then((r) => r.stdout),
-  kill = (pid) => process.kill(pid, 'SIGUSR1'), now = Date.now, report = console.error } = {}) {
+  kill = (pid) => process.kill(pid, 'SIGUSR1'), now = Date.now, report = console.error,
+  answers = () => socketAnswers(label), wait = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
   if (now() - lastRevive < 60000) return [];
-  const pids = serverPidsIn(await ps(), label);
-  if (!pids.length) return [];
+  const found = serverPidsIn(await ps(), label);
+  if (!found.length) return [];
+  for (let i = 0; i < 6; i++) {
+    await wait(500);
+    if (await answers()) return found;
+  }
+  const still = serverPidsIn(await ps(), label);
+  const pids = found.filter((p) => still.includes(p));
+  if (!pids.length || now() - lastRevive < 60000) return []; // gone, or another call signalled it meanwhile
   lastRevive = now();
   for (const pid of pids) { try { kill(pid); } catch { /* exited since ps */ } }
   report(`[tmux] the tmux server on socket ${label || 'default'} (pid ${pids.join(', ')}) was running but its socket was gone, so its sessions were unreachable; sent SIGUSR1 to recreate it`);
-  await new Promise((r) => setTimeout(r, 300));
+  await wait(300);
   return pids;
 }
+/** Whether a server answers on socket `label` (as serverPidsIn names it). Any answer but "no server" counts. */
+const socketAnswers = (label) => execFileP('tmux',
+  [...(label ? [label.includes('/') ? '-S' : '-L', label] : []), 'list-sessions'], { timeout: 10000, env })
+  .then(() => true, (e) => !NO_SERVER.test(String(e.stderr || '')));
 export const _resetRevive = () => { lastRevive = 0; };
 
 /** One tmux command on the desk server; a lost socket is revived and the command run once more. */

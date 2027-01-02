@@ -27,10 +27,13 @@ test('servers are told apart by socket, and nothing attached or hand-run matches
   assert.deepEqual(serverPidsIn('', 'desk'), []);
 });
 
+// A socket that never answers, without the real waits.
+const deaf = { answers: async () => false, wait: async () => {} };
+
 test('a live server is signalled once, reported as an error, and not again within a minute', async () => {
   _resetRevive();
   const killed = []; const reports = []; let t = 1e6;
-  const opts = { ps: async () => PS, kill: (p) => killed.push(p), now: () => t, report: (m) => reports.push(m) };
+  const opts = { ...deaf, ps: async () => PS, kill: (p) => killed.push(p), now: () => t, report: (m) => reports.push(m) };
   assert.deepEqual(await reviveLostSocket('desk', opts), [38719]);
   assert.deepEqual(killed, [38719]);
   assert.match(reports[0], /socket desk \(pid 38719\).*SIGUSR1/);
@@ -38,6 +41,23 @@ test('a live server is signalled once, reported as an error, and not again withi
   assert.deepEqual(await reviveLostSocket('desk', opts), []);
   t += 31000;
   assert.deepEqual(await reviveLostSocket('desk', opts), [38719]);
+});
+
+test('a server still starting is not signalled or reported, and the caller runs its command again', async () => {
+  _resetRevive();
+  let asked = 0;
+  const opts = { ...deaf, ps: async () => PS, answers: async () => ++asked === 2, kill: () => assert.fail('killed'), report: () => assert.fail('reported') };
+  assert.deepEqual(await reviveLostSocket('desk', opts), [38719]);
+  assert.equal(asked, 2);
+});
+
+test('the client that started a server is not signalled once it has exited', async () => {
+  _resetRevive();
+  const line = (pid) => `${pid} tmux new-session -d -s hub-a\n`;
+  const lists = [line(10) + line(12), line(12)]; const killed = [];
+  const opts = { ...deaf, ps: async () => lists.shift(), kill: (p) => killed.push(p), report: () => {} };
+  assert.deepEqual(await reviveLostSocket(null, opts), [12]);
+  assert.deepEqual(killed, [12]);
 });
 
 test('no server running is the normal case: nothing signalled, nothing reported', async () => {
@@ -68,8 +88,7 @@ for (const kind of ['name', 'path']) {
     fs.unlinkSync(file);
     assert.throws(() => execFileSync('tmux', [...sock, 'has-session', '-t', 'r'], { stdio: 'pipe' }));
     const pids = await reviveLostSocket(label, { report: () => {} });
-    // At least: a server started a moment ago can still have the parent it forked from in the process list.
-    assert.ok(pids.length >= 1);
+    assert.equal(pids.length, 1);
     execFileSync('tmux', [...sock, 'has-session', '-t', 'r']);
   });
 }

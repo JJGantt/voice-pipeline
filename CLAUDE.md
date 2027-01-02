@@ -543,8 +543,9 @@ Claude Code as arrow keys, which it reads as prompt history.
 session on it run on, unreachable: on the Mac a follow-up falls through to the Terminal path and fails
 `no tab with tty`, and on the Pi liveness would read an empty machine. So a `no server running` answer
 is checked before it is believed: `reviveLostSocket` (`orchestrator/src/tmux.js`; pi-desk's
-`listHubSessions`) looks for a live detached server on that socket, sends it SIGUSR1 (tmux recreates its
-socket), reports it as an error, and runs the command once more. By hand: `kill -USR1 <server pid>`.
+`listHubSessions`) looks for a live detached server on that socket and asks the socket again for up to 3 s,
+since a server just starting is in the process list before it answers. If it stays silent, it sends SIGUSR1
+(tmux recreates its socket) and reports it as an error. Either way the command is then run once more. By hand: `kill -USR1 <server pid>`.
 The Mac's socket is in the home folder because tmux's default, `/private/tmp/tmux-501`, gets deleted
 under a running server (seen twice; macOS's own cleaning of `/private/tmp` is the likely cause).
 
