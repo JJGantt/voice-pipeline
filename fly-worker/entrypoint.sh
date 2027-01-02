@@ -60,6 +60,14 @@ if [ -n "${TAILSCALE_AUTHKEY:-}" ]; then
   fi
 fi
 
+# Timers on the floor lamp (data-layer README § Timers on the floor lamp): its own process, restarted whenever it
+# exits. It needs nothing at shutdown: the lamp's earlier state is in Supabase, and the next start carries on from it.
+( set +e; while :; do
+    node /app/data-layer/dist/timerLampMain.js
+    echo "timer-lamp exited; restarting in 5s"
+    sleep 5
+  done ) &
+
 # The worker is restarted whenever it exits — a crash or an OOM-kill — and the machine's whole job is
 # this process, so the loop is the foreground. Fly's stop signal reaches this script, not the worker,
 # so it is passed on: the worker announces it is stopping and others stop deferring to it.

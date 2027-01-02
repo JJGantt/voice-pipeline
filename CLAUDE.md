@@ -108,6 +108,9 @@ time. Editing a copy is lost work; edit the source.
 
       fly-worker/deploy.sh
 
+  Its `entrypoint.sh` also runs data-layer's `timerLampMain.js` (timers on the floor lamp, data-layer README), as a
+  process of its own that reports as `fly/timer-lamp`.
+
   The worker is in an app of its own because, sharing `jared-voice`, a deploy of either restarts
   both and the worker shares one CPU with transcription.
 
